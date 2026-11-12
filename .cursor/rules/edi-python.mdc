@@ -1,0 +1,17 @@
+---
+description: EDI Python module boundaries when editing the package, tests, or migrations
+globs: src/**/*.py,tests/**/*.py,migrations/**/*,pyproject.toml
+alwaysApply: false
+---
+
+# EDI Python boundaries
+
+Follow [docs/architecture.md](docs/architecture.md) §3.1 and §5, and [docs/adr/0001-architecture-and-orchestration.md](docs/adr/0001-architecture-and-orchestration.md).
+
+- CLI handlers call application services. They do not own transitions, grants, or promotion.
+- Domain types do not import SQLite or build shell commands.
+- Contracts are versioned Pydantic models. Reject unknown privileged operations.
+- Do not run model-generated code with `exec`, an arbitrary host subprocess, or a writable host mount. Execution goes through the sandbox supervisor.
+- Persistence stays behind the repository boundary.
+
+Ruff, pytest, and a type checker are Phase 0 targets in [docs/tasks/phase-0.md](docs/tasks/phase-0.md) (P0-02), not installed conventions. If they are absent, say so and follow that task. Do not add a second toolchain.

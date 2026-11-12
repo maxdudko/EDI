@@ -1,0 +1,16 @@
+---
+description: EDI document precedence and trust invariants for every session
+alwaysApply: true
+---
+
+# EDI authority
+
+Read the source that owns the decision. Do not copy it into new docs or rules.
+
+Precedence: [docs/vision.md](docs/vision.md) does not override the MVP. Then [docs/gate-0.md](docs/gate-0.md), [docs/spec.md](docs/spec.md), [docs/architecture.md](docs/architecture.md) and [docs/adr/](docs/adr/), [docs/eval-plan.md](docs/eval-plan.md), then [docs/plan.md](docs/plan.md). Files under [docs/tasks/](docs/tasks/) are proposals.
+
+`Generate != Evaluate != Authorize != Promote`. Generated code and model output cannot grant permissions or change the active skill. Candidate and promoted skills run only in the offline sandbox. Experiment approval does not authorize installation.
+
+Do not silently change a G0 decision, a numerical gate, `edi-skill-eval/v1`, or an ADR status. A material protocol change needs a new protocol version and an explicit user decision. Do not add v0.2 scope: GUI, FastAPI, Postgres, LangGraph, network-enabled skills, or model-weight changes.
+
+Plan Phase 0 is not done. No sandbox, provider, or official evaluation has passed. Do not invent style, libraries, or tooling the repository has not configured.
