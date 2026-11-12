@@ -13,4 +13,4 @@ Precedence: [docs/vision.md](docs/vision.md) does not override the MVP. Then [do
 
 Do not silently change a G0 decision, a numerical gate, `edi-skill-eval/v1`, or an ADR status. A material protocol change needs a new protocol version and an explicit user decision. Do not add v0.2 scope: GUI, FastAPI, Postgres, LangGraph, network-enabled skills, or model-weight changes.
 
-Plan Phase 0 is not done. No sandbox, provider, or official evaluation has passed. Do not invent style, libraries, or tooling the repository has not configured.
+P0-02 checks exist. See [CONTRIBUTING.md](CONTRIBUTING.md). Sandbox qualification, provider selection, and official evaluation have not passed.

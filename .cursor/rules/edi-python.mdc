@@ -14,4 +14,8 @@ Follow [docs/architecture.md](docs/architecture.md) §3.1 and §5, and [docs/adr
 - Do not run model-generated code with `exec`, an arbitrary host subprocess, or a writable host mount. Execution goes through the sandbox supervisor.
 - Persistence stays behind the repository boundary.
 
-Ruff, pytest, and a type checker are Phase 0 targets in [docs/tasks/phase-0.md](docs/tasks/phase-0.md) (P0-02), not installed conventions. If they are absent, say so and follow that task. Do not add a second toolchain.
+Checks are listed in [CONTRIBUTING.md](CONTRIBUTING.md). After a Python change, run `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy`, and `uv run pytest`. When a change could add a credential, run `uv run detect-secrets scan --exclude-files 'tests/fixtures/secret_scan/dummy_secret\.txt'`.
+
+Pytest collects `tests/unit` and `tests/integration` only. Do not put ordinary tests or gold answers in `tests/evaluation_protocol`.
+
+Do not add Black, flake8, pyright, or another test runner. Runtime dependencies stay empty until the active task requires one. Pydantic is the contract library for P0-03, not a dependency to add before that task. The dev interpreter pin is 3.14 in `.python-version`. mypy's language version stays 3.12, as set in `pyproject.toml`.

@@ -10,10 +10,9 @@ Follow project rules. Do not restate them.
 ## Steps
 
 1. Reproduce the failure and name the expected behavior from [docs/spec.md](../../../docs/spec.md), [docs/architecture.md](../../../docs/architecture.md), or the active task under [docs/tasks/](../../../docs/tasks/).
-2. Add the smallest regression check the current tree can run, then fix the cause.
+2. Add the smallest regression test under `tests/unit` or `tests/integration`, then fix the cause. Run `uv run pytest` for that test. After a Python change, also run the Ruff and mypy checks named in the Python rule.
 3. Do not weaken an evaluation gate, sandbox control, budget cap, or approval check to make the check pass. Those live in [docs/eval-plan.md](../../../docs/eval-plan.md) and [docs/adr/0003-sandbox-and-network-isolation.md](../../../docs/adr/0003-sandbox-and-network-isolation.md).
-4. If no test runner exists, report that and stay inside the active phase task. Do not add a second toolchain.
 
 ## Done
 
-The regression check fails before the fix and passes after it, or the missing runner is reported without a speculative framework.
+The regression test fails before the fix and passes after it.
