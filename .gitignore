@@ -6,3 +6,25 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+
+# Local database
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite3-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# Runtime outputs at the repository root
+/artifacts/
+/experiments/
+/reports/
+/backups/
+
+# Credentials
+.env
+.env.*
+credentials.json
+secrets.toml
+*.pem
+*.key

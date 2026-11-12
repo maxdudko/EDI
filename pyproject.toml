@@ -13,8 +13,39 @@ dependencies = []
 [project.scripts]
 edi = "edi.cli.main:main"
 
+[dependency-groups]
+dev = [
+  "ruff",
+  "mypy",
+  "pytest",
+  "detect-secrets",
+]
+
+[tool.uv]
+default-groups = ["dev"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/edi"]
 
 [tool.hatch.build.targets.sdist]
 only-include = ["src/edi", "README.md", "pyproject.toml"]
+
+[tool.ruff]
+target-version = "py312"
+extend-exclude = [
+  ".venv",
+  "dist",
+  "build",
+  "migrations",
+  "fixtures",
+  "docs",
+]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+files = ["src", "tests"]
+disallow_untyped_defs = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit", "tests/integration"]
