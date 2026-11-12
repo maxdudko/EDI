@@ -1,0 +1,17 @@
+# Example nonsecret settings. The Phase 0 CLI does not load this file.
+# `edi --help` needs no copy of this file and no API key.
+# BYOK credentials do not belong here.
+# Budget caps and other protocol numbers stay in docs/eval-plan.md.
+
+schema_version = 0
+
+[instance]
+# Assigned at init in a later slice. Leave empty in the example.
+id = ""
+
+[model]
+provider = ""
+model = ""
+
+[workspace]
+# Grants are explicit operator actions, not defaults in this file.
