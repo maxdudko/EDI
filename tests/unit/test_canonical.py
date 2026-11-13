@@ -12,6 +12,7 @@ from edi.domain.errors import DomainError, DomainErrorCode
 
 FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "domain"
 # SHA-256 of the canonical test vector, not a credential.
+# pragma: allowlist nextline secret
 EXPECTED_DIGEST = "206056c590afe23d6967f4bc59225d5b017da0643ee0ddae2a650f656a806e42"
 OTHER_DIGEST = "3434343434343434343434343434343434343434343434343434343434343434"
 
