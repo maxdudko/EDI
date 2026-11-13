@@ -1,0 +1,8 @@
+{
+  "provider": "simulation",
+  "model_id": "simulation-model",
+  "usd_per_million_input": "1000000",
+  "usd_per_million_output": "1000000",
+  "quoted_on": "2026-11-13",
+  "source": "simulation"
+}
