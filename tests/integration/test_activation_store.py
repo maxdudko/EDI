@@ -35,6 +35,8 @@ FIXTURE = ROOT / "tests" / "fixtures" / "bundles" / "log_parser.json"
 SKILL = "structured-log-parser"
 VERSION_A = "00000000-0000-4000-8000-000000000010"
 VERSION_B = "00000000-0000-4000-8000-000000000011"
+# SHA-256 of the sealed log-parser bundle, not a credential.
+# pragma: allowlist nextline secret
 EXPECTED_DIGEST = "65c4c2b0e5a5d2a13d1b88ed43af75ccbd365feb628c4402c98fe25a6f4fcf0c"
 PROTOCOL_DIGEST = "cd" * 32
 IMAGE_DIGEST = "ef" * 32
