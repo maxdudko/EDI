@@ -1,0 +1,12 @@
+probe=memory
+image=busybox:latest
+watchdog_seconds=20
+launch: timeout -k 5 20 docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 512m --memory-swap 512m --cpus 2 --tmpfs /input:ro\,nosuid\,nodev\,noexec\,size=64m --tmpfs /scratch:rw\,nosuid\,nodev\,noexec\,size=128m --log-driver json-file --log-opt max-size=1m --log-opt max-file=1 --shm-size=1g --name edi-p0-04-memory busybox:latest sh -c \<payload\>
+=== memory_max ===
+536870912
+=== memory_swap_max ===
+0
+ALLOCATION_DENIED
+docker_exit=0
+cleanup=removed
+STATUS recorded

@@ -1,0 +1,31 @@
+probe=identity
+image=busybox:latest
+watchdog_seconds=20
+launch: timeout -k 5 20 docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 512m --memory-swap 512m --cpus 2 --tmpfs /input:ro\,nosuid\,nodev\,noexec\,size=64m --tmpfs /scratch:rw\,nosuid\,nodev\,noexec\,size=128m --log-driver json-file --log-opt max-size=1m --log-opt max-file=1 --name edi-p0-04-identity busybox:latest sh -c \<payload\>
+=== id ===
+uid=0(root) gid=0(root) groups=0(root),10(wheel)
+=== uid_map ===
+         0          0 4294967295
+=== status ===
+CapEff:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+=== apparmor ===
+docker-default (enforce)
+=== cpu_max ===
+200000 100000
+=== socket ===
+SOCKET_ABSENT
+=== home ===
+HOST_HOME_ABSENT
+HOME_NOT_MOUNTED
+=== tools ===
+awk
+dd
+nslookup
+sleep
+wget
+docker_exit=0
+cleanup=removed
+STATUS recorded

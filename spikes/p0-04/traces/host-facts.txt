@@ -1,0 +1,133 @@
+=== os ===
+name=Ubuntu
+version=26.04.1 LTS (Resolute Raccoon)
+Linux 7.0.0-43-generic #43-Ubuntu SMP PREEMPT_DYNAMIC Fri Oct 23 13:25:25 UTC 2026 x86_64 GNU/Linux
+=== user ===
+uid=1000(max) gid=1000(max) groups=1000(max),4(adm),24(cdrom),27(sudo),30(dip),46(plugdev),100(users),111(lpadmin),114(lxd),973(docker)
+=== namespaces ===
+/proc/self/ns/cgroup
+/proc/self/ns/ipc
+/proc/self/ns/mnt
+/proc/self/ns/net
+/proc/self/ns/pid
+/proc/self/ns/pid_for_children
+/proc/self/ns/time
+/proc/self/ns/time_for_children
+/proc/self/ns/user
+/proc/self/ns/uts
+=== userns_sysctl ===
+kernel.unprivileged_userns_clone=1
+user.max_user_namespaces=125462
+=== cgroup ===
+cgroup2 on /sys/fs/cgroup type cgroup2 (rw,nosuid,nodev,noexec,relatime,nsdelegate,memory_recursiveprot,memory_hugetlb_accounting)
+=== lsm ===
+lsm=lockdown,capability,landlock,yama,apparmor,bpf,ima,evm
+apparmor=enabled
+selinux=absent
+=== seccomp_of_this_process ===
+Seccomp:	0
+Seccomp_filters:	0
+=== engines ===
+docker_path=/usr/bin/docker
+Client: Docker Engine - Community
+ Version:           29.9.3
+ API version:       1.56
+ Go version:        go1.26.10
+ Git commit:        5457199
+ Built:             Tue Nov  3 21:42:07 2026
+ OS/Arch:           linux/amd64
+ Context:           default
+
+Server: Docker Engine - Community
+ Engine:
+  Version:          29.9.3
+  API version:      1.56 (minimum version 1.40)
+  Go version:       go1.26.10
+  Git commit:       70efc0e
+  Built:            Tue Nov  3 21:42:07 2026
+  OS/Arch:          linux/amd64
+  Experimental:     false
+ containerd:
+  Version:          v2.4.2
+  GitCommit:        b7a25261e029d68978bbf290df0a62fc819b3c51
+ runc:
+  Version:          1.5.2
+  GitCommit:        v1.5.2-0-g29dd3dc2
+ docker-init:
+  Version:          0.19.0
+  GitCommit:        de40ad0
+=== docker_security ===
+Client: Docker Engine - Community
+ Version:    29.9.3
+ Context:    default
+ Debug Mode: false
+ Plugins:
+  buildx: Docker Buildx (Docker Inc.)
+    Version:  v0.38.1
+    Path:     /usr/libexec/docker/cli-plugins/docker-buildx
+  compose: Docker Compose (Docker Inc.)
+    Version:  v5.7.1
+    Path:     /usr/libexec/docker/cli-plugins/docker-compose
+
+Server:
+ Containers: 19
+  Running: 0
+  Paused: 0
+  Stopped: 19
+ Images: 16
+ Server Version: 29.9.3
+ Storage Driver: overlayfs
+  driver-type: io.containerd.snapshotter.v1
+ Logging Driver: json-file
+ Cgroup Driver: systemd
+ Cgroup Version: 2
+ Plugins:
+  Volume: local
+  Network: bridge host ipvlan macvlan null overlay
+  Log: awslogs fluentd gcplogs gelf journald json-file local splunk syslog
+ CDI spec directories:
+  /etc/cdi
+  /var/run/cdi
+ Swarm: inactive
+ Runtimes: io.containerd.runc.v2 runc
+ Default Runtime: runc
+ Init Binary: docker-init
+ containerd version: b7a25261e029d68978bbf290df0a62fc819b3c51
+ runc version: v1.5.2-0-g29dd3dc2
+ init version: de40ad0
+ Security Options:
+  apparmor
+   Profile: default
+  seccomp
+   Profile: builtin
+  cgroupns
+ Kernel Version: 7.0.0-43-generic
+ Operating System: Ubuntu 26.04.1 LTS
+ OSType: linux
+ Architecture: x86_64
+ CPUs: 12
+ Total Memory: 30.68GiB
+ Name: dev
+ ID: 8c33eb4e-879e-4105-9472-c6ad0447d4ed
+ Docker Root Dir: /var/lib/docker
+ Debug Mode: false
+ Experimental: false
+ Insecure Registries:
+  127.0.0.0/8
+  ::1/128
+ Live Restore Enabled: false
+ Firewall Backend: iptables
+  EnableUserlandProxy: true
+  UserlandProxyPath: /usr/bin/docker-proxy
+
+podman_path=absent
+=== sockets ===
+srw-rw---- 1 root docker 0 Nov 13 13:50 /var/run/docker.sock
+rootful_socket=present
+rootless_socket=absent
+control=rootless status=blocking
+user_docker_service=inactive
+security_options=[name=apparmor,profile=default name=seccomp,profile=builtin name=cgroupns]
+control=userns status=blocking
+control=apparmor_daemon status=shown
+control=seccomp_daemon status=shown
