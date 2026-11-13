@@ -1,1 +1,1 @@
-"""SQLite persistence location. Schema and repositories are not implemented in this slice."""
+"""Host-owned SQLite connection for the activation spike."""

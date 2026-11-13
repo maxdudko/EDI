@@ -1,3 +1,5 @@
 # Migrations
 
-Reserved path for later SQLite schema migrations (P0-06 / P1-02). P0-01 has no migration runner and no SQL.
+`0001_activation.sql` is the P0-06 spike schema: migration tracking, skills, and skill versions. The other ADR-0002 tables wait for P1-02.
+
+The runner opens a disposable database, enables foreign keys and a busy timeout, and applies each SQL file once.
