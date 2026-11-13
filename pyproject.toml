@@ -8,7 +8,7 @@ version = "0.1.0a0"
 description = "Evolutionary Digital Intelligence — local research agent (MVP v0.1)"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["pydantic"]
 
 [project.scripts]
 edi = "edi.cli.main:main"

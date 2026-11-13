@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "00000000-0000-4000-8000-000000000004",
+  "edi_instance_id": "00000000-0000-4000-8000-000000000001",
+  "task_id": "00000000-0000-4000-8000-000000000002",
+  "failure_classification": "capability_gap",
+  "hypothesis": "No installed skill parses this log shape.",
+  "baseline": "unsupported",
+  "candidate_digest": null,
+  "state": "proposed"
+}

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "00000000-0000-4000-8000-000000000006",
+  "run_id": "00000000-0000-4000-8000-000000000004",
+  "candidate_digest": "abababababababababababababababababababababababababababababababab",
+  "report_digest": "1212121212121212121212121212121212121212121212121212121212121212",
+  "permission_digest": "3434343434343434343434343434343434343434343434343434343434343434",
+  "decision": "APPROVED",
+  "expires_at": "2026-11-14T12:00:00Z",
+  "consumed_at": null
+}

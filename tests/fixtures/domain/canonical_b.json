@@ -1,0 +1,8 @@
+{
+  "image_digest": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+  "report_digest": "1212121212121212121212121212121212121212121212121212121212121212",
+  "protocol_digest": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+  "baseline": "unsupported",
+  "candidate_digest": "abababababababababababababababababababababababababababababababab",
+  "schema_version": 1
+}

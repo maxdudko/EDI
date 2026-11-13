@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "skill_id": "structured-log-parser",
+  "version": "0.1.0",
+  "entrypoint": "skill:run",
+  "runtime": "python",
+  "input_schema": "schema/input.json",
+  "output_schema": "schema/output.json",
+  "purpose": "Parse structured application log records",
+  "requested_capabilities": {
+    "filesystem": {
+      "input": "read-only-staged",
+      "output": "scratch-only"
+    },
+    "network": "none"
+  },
+  "limits_profile": "standard-offline"
+}
