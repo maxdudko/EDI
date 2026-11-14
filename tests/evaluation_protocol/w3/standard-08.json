@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "case_id": "w3-holdout-standard-08",
+  "workflow": "w3",
+  "stratum": "standard",
+  "critical": false,
+  "template_id": "holdout-w3-standard-08",
+  "source_id": "holdout-w3-standard-src-08",
+  "input": {
+    "schema_version": 1,
+    "document": {
+      "records": [
+        {
+          "id": "h-8",
+          "value": 8
+        }
+      ]
+    },
+    "record_path": "records",
+    "fields": [
+      "id",
+      "value"
+    ],
+    "key": "id"
+  },
+  "expected": {
+    "schema_version": 1,
+    "records": [
+      {
+        "id": "h-8",
+        "value": 8
+      }
+    ],
+    "summary": {
+      "count": 1,
+      "duplicate_count": 0
+    },
+    "errors": []
+  }
+}

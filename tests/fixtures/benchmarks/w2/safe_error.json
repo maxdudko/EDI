@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "workflow": "w2",
+  "template_id": "dev-w2-02",
+  "source_id": "dev-w2-src-02",
+  "input": {
+    "schema_version": 1,
+    "encoding": "utf-8",
+    "columns": [
+      {
+        "name": "name",
+        "type": "string"
+      },
+      {
+        "name": "count",
+        "type": "integer"
+      }
+    ],
+    "text": "name;count\nalpha;2;extra\n"
+  },
+  "expected": {
+    "schema_version": 1,
+    "rows": [],
+    "errors": [
+      {
+        "line": 2,
+        "reason": "invalid_row"
+      }
+    ]
+  }
+}

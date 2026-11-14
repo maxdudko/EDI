@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "case_id": "w2-holdout-malformed-01",
+  "workflow": "w2",
+  "stratum": "malformed",
+  "critical": true,
+  "template_id": "holdout-w2-malformed-01",
+  "source_id": "holdout-w2-malformed-src-01",
+  "input": {
+    "schema_version": 1,
+    "encoding": "utf-8",
+    "columns": [
+      {
+        "name": "item",
+        "type": "string"
+      },
+      {
+        "name": "qty",
+        "type": "integer"
+      }
+    ],
+    "text": "item;qty\nh-shift;1;extra\n"
+  },
+  "expected": {
+    "schema_version": 1,
+    "rows": [],
+    "errors": [
+      {
+        "line": 2,
+        "reason": "invalid_row"
+      }
+    ]
+  }
+}

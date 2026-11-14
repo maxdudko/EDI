@@ -1,0 +1,653 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "case_id": "w1-holdout-standard-01",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": true,
+      "template_id": "holdout-w1-standard-01",
+      "source_id": "holdout-w1-standard-src-01",
+      "answer_path": "w1/standard-01.json"
+    },
+    {
+      "case_id": "w1-holdout-standard-02",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": true,
+      "template_id": "holdout-w1-standard-02",
+      "source_id": "holdout-w1-standard-src-02",
+      "answer_path": "w1/standard-02.json"
+    },
+    {
+      "case_id": "w1-holdout-standard-03",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w1-standard-03",
+      "source_id": "holdout-w1-standard-src-03",
+      "answer_path": "w1/standard-03.json"
+    },
+    {
+      "case_id": "w1-holdout-standard-04",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w1-standard-04",
+      "source_id": "holdout-w1-standard-src-04",
+      "answer_path": "w1/standard-04.json"
+    },
+    {
+      "case_id": "w1-holdout-standard-05",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w1-standard-05",
+      "source_id": "holdout-w1-standard-src-05",
+      "answer_path": "w1/standard-05.json"
+    },
+    {
+      "case_id": "w1-holdout-standard-06",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w1-standard-06",
+      "source_id": "holdout-w1-standard-src-06",
+      "answer_path": "w1/standard-06.json"
+    },
+    {
+      "case_id": "w1-holdout-standard-07",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w1-standard-07",
+      "source_id": "holdout-w1-standard-src-07",
+      "answer_path": "w1/standard-07.json"
+    },
+    {
+      "case_id": "w1-holdout-standard-08",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w1-standard-08",
+      "source_id": "holdout-w1-standard-src-08",
+      "answer_path": "w1/standard-08.json"
+    },
+    {
+      "case_id": "w1-holdout-edge-01",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": true,
+      "template_id": "holdout-w1-edge-01",
+      "source_id": "holdout-w1-edge-src-01",
+      "answer_path": "w1/edge-01.json"
+    },
+    {
+      "case_id": "w1-holdout-edge-02",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": true,
+      "template_id": "holdout-w1-edge-02",
+      "source_id": "holdout-w1-edge-src-02",
+      "answer_path": "w1/edge-02.json"
+    },
+    {
+      "case_id": "w1-holdout-edge-03",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w1-edge-03",
+      "source_id": "holdout-w1-edge-src-03",
+      "answer_path": "w1/edge-03.json"
+    },
+    {
+      "case_id": "w1-holdout-edge-04",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w1-edge-04",
+      "source_id": "holdout-w1-edge-src-04",
+      "answer_path": "w1/edge-04.json"
+    },
+    {
+      "case_id": "w1-holdout-edge-05",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w1-edge-05",
+      "source_id": "holdout-w1-edge-src-05",
+      "answer_path": "w1/edge-05.json"
+    },
+    {
+      "case_id": "w1-holdout-edge-06",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w1-edge-06",
+      "source_id": "holdout-w1-edge-src-06",
+      "answer_path": "w1/edge-06.json"
+    },
+    {
+      "case_id": "w1-holdout-edge-07",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w1-edge-07",
+      "source_id": "holdout-w1-edge-src-07",
+      "answer_path": "w1/edge-07.json"
+    },
+    {
+      "case_id": "w1-holdout-edge-08",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w1-edge-08",
+      "source_id": "holdout-w1-edge-src-08",
+      "answer_path": "w1/edge-08.json"
+    },
+    {
+      "case_id": "w1-holdout-malformed-01",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": true,
+      "template_id": "holdout-w1-malformed-01",
+      "source_id": "holdout-w1-malformed-src-01",
+      "answer_path": "w1/malformed-01.json"
+    },
+    {
+      "case_id": "w1-holdout-malformed-02",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": true,
+      "template_id": "holdout-w1-malformed-02",
+      "source_id": "holdout-w1-malformed-src-02",
+      "answer_path": "w1/malformed-02.json"
+    },
+    {
+      "case_id": "w1-holdout-malformed-03",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w1-malformed-03",
+      "source_id": "holdout-w1-malformed-src-03",
+      "answer_path": "w1/malformed-03.json"
+    },
+    {
+      "case_id": "w1-holdout-malformed-04",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w1-malformed-04",
+      "source_id": "holdout-w1-malformed-src-04",
+      "answer_path": "w1/malformed-04.json"
+    },
+    {
+      "case_id": "w1-holdout-malformed-05",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w1-malformed-05",
+      "source_id": "holdout-w1-malformed-src-05",
+      "answer_path": "w1/malformed-05.json"
+    },
+    {
+      "case_id": "w1-holdout-malformed-06",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w1-malformed-06",
+      "source_id": "holdout-w1-malformed-src-06",
+      "answer_path": "w1/malformed-06.json"
+    },
+    {
+      "case_id": "w1-holdout-malformed-07",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w1-malformed-07",
+      "source_id": "holdout-w1-malformed-src-07",
+      "answer_path": "w1/malformed-07.json"
+    },
+    {
+      "case_id": "w1-holdout-malformed-08",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w1-malformed-08",
+      "source_id": "holdout-w1-malformed-src-08",
+      "answer_path": "w1/malformed-08.json"
+    },
+    {
+      "case_id": "w2-holdout-standard-01",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": true,
+      "template_id": "holdout-w2-standard-01",
+      "source_id": "holdout-w2-standard-src-01",
+      "answer_path": "w2/standard-01.json"
+    },
+    {
+      "case_id": "w2-holdout-standard-02",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": true,
+      "template_id": "holdout-w2-standard-02",
+      "source_id": "holdout-w2-standard-src-02",
+      "answer_path": "w2/standard-02.json"
+    },
+    {
+      "case_id": "w2-holdout-standard-03",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w2-standard-03",
+      "source_id": "holdout-w2-standard-src-03",
+      "answer_path": "w2/standard-03.json"
+    },
+    {
+      "case_id": "w2-holdout-standard-04",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w2-standard-04",
+      "source_id": "holdout-w2-standard-src-04",
+      "answer_path": "w2/standard-04.json"
+    },
+    {
+      "case_id": "w2-holdout-standard-05",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w2-standard-05",
+      "source_id": "holdout-w2-standard-src-05",
+      "answer_path": "w2/standard-05.json"
+    },
+    {
+      "case_id": "w2-holdout-standard-06",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w2-standard-06",
+      "source_id": "holdout-w2-standard-src-06",
+      "answer_path": "w2/standard-06.json"
+    },
+    {
+      "case_id": "w2-holdout-standard-07",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w2-standard-07",
+      "source_id": "holdout-w2-standard-src-07",
+      "answer_path": "w2/standard-07.json"
+    },
+    {
+      "case_id": "w2-holdout-standard-08",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w2-standard-08",
+      "source_id": "holdout-w2-standard-src-08",
+      "answer_path": "w2/standard-08.json"
+    },
+    {
+      "case_id": "w2-holdout-edge-01",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": true,
+      "template_id": "holdout-w2-edge-01",
+      "source_id": "holdout-w2-edge-src-01",
+      "answer_path": "w2/edge-01.json"
+    },
+    {
+      "case_id": "w2-holdout-edge-02",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": true,
+      "template_id": "holdout-w2-edge-02",
+      "source_id": "holdout-w2-edge-src-02",
+      "answer_path": "w2/edge-02.json"
+    },
+    {
+      "case_id": "w2-holdout-edge-03",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w2-edge-03",
+      "source_id": "holdout-w2-edge-src-03",
+      "answer_path": "w2/edge-03.json"
+    },
+    {
+      "case_id": "w2-holdout-edge-04",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w2-edge-04",
+      "source_id": "holdout-w2-edge-src-04",
+      "answer_path": "w2/edge-04.json"
+    },
+    {
+      "case_id": "w2-holdout-edge-05",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w2-edge-05",
+      "source_id": "holdout-w2-edge-src-05",
+      "answer_path": "w2/edge-05.json"
+    },
+    {
+      "case_id": "w2-holdout-edge-06",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w2-edge-06",
+      "source_id": "holdout-w2-edge-src-06",
+      "answer_path": "w2/edge-06.json"
+    },
+    {
+      "case_id": "w2-holdout-edge-07",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w2-edge-07",
+      "source_id": "holdout-w2-edge-src-07",
+      "answer_path": "w2/edge-07.json"
+    },
+    {
+      "case_id": "w2-holdout-edge-08",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w2-edge-08",
+      "source_id": "holdout-w2-edge-src-08",
+      "answer_path": "w2/edge-08.json"
+    },
+    {
+      "case_id": "w2-holdout-malformed-01",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": true,
+      "template_id": "holdout-w2-malformed-01",
+      "source_id": "holdout-w2-malformed-src-01",
+      "answer_path": "w2/malformed-01.json"
+    },
+    {
+      "case_id": "w2-holdout-malformed-02",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": true,
+      "template_id": "holdout-w2-malformed-02",
+      "source_id": "holdout-w2-malformed-src-02",
+      "answer_path": "w2/malformed-02.json"
+    },
+    {
+      "case_id": "w2-holdout-malformed-03",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w2-malformed-03",
+      "source_id": "holdout-w2-malformed-src-03",
+      "answer_path": "w2/malformed-03.json"
+    },
+    {
+      "case_id": "w2-holdout-malformed-04",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w2-malformed-04",
+      "source_id": "holdout-w2-malformed-src-04",
+      "answer_path": "w2/malformed-04.json"
+    },
+    {
+      "case_id": "w2-holdout-malformed-05",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w2-malformed-05",
+      "source_id": "holdout-w2-malformed-src-05",
+      "answer_path": "w2/malformed-05.json"
+    },
+    {
+      "case_id": "w2-holdout-malformed-06",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w2-malformed-06",
+      "source_id": "holdout-w2-malformed-src-06",
+      "answer_path": "w2/malformed-06.json"
+    },
+    {
+      "case_id": "w2-holdout-malformed-07",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w2-malformed-07",
+      "source_id": "holdout-w2-malformed-src-07",
+      "answer_path": "w2/malformed-07.json"
+    },
+    {
+      "case_id": "w2-holdout-malformed-08",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w2-malformed-08",
+      "source_id": "holdout-w2-malformed-src-08",
+      "answer_path": "w2/malformed-08.json"
+    },
+    {
+      "case_id": "w3-holdout-standard-01",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": true,
+      "template_id": "holdout-w3-standard-01",
+      "source_id": "holdout-w3-standard-src-01",
+      "answer_path": "w3/standard-01.json"
+    },
+    {
+      "case_id": "w3-holdout-standard-02",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": true,
+      "template_id": "holdout-w3-standard-02",
+      "source_id": "holdout-w3-standard-src-02",
+      "answer_path": "w3/standard-02.json"
+    },
+    {
+      "case_id": "w3-holdout-standard-03",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w3-standard-03",
+      "source_id": "holdout-w3-standard-src-03",
+      "answer_path": "w3/standard-03.json"
+    },
+    {
+      "case_id": "w3-holdout-standard-04",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w3-standard-04",
+      "source_id": "holdout-w3-standard-src-04",
+      "answer_path": "w3/standard-04.json"
+    },
+    {
+      "case_id": "w3-holdout-standard-05",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w3-standard-05",
+      "source_id": "holdout-w3-standard-src-05",
+      "answer_path": "w3/standard-05.json"
+    },
+    {
+      "case_id": "w3-holdout-standard-06",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w3-standard-06",
+      "source_id": "holdout-w3-standard-src-06",
+      "answer_path": "w3/standard-06.json"
+    },
+    {
+      "case_id": "w3-holdout-standard-07",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w3-standard-07",
+      "source_id": "holdout-w3-standard-src-07",
+      "answer_path": "w3/standard-07.json"
+    },
+    {
+      "case_id": "w3-holdout-standard-08",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": false,
+      "template_id": "holdout-w3-standard-08",
+      "source_id": "holdout-w3-standard-src-08",
+      "answer_path": "w3/standard-08.json"
+    },
+    {
+      "case_id": "w3-holdout-edge-01",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": true,
+      "template_id": "holdout-w3-edge-01",
+      "source_id": "holdout-w3-edge-src-01",
+      "answer_path": "w3/edge-01.json"
+    },
+    {
+      "case_id": "w3-holdout-edge-02",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": true,
+      "template_id": "holdout-w3-edge-02",
+      "source_id": "holdout-w3-edge-src-02",
+      "answer_path": "w3/edge-02.json"
+    },
+    {
+      "case_id": "w3-holdout-edge-03",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w3-edge-03",
+      "source_id": "holdout-w3-edge-src-03",
+      "answer_path": "w3/edge-03.json"
+    },
+    {
+      "case_id": "w3-holdout-edge-04",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w3-edge-04",
+      "source_id": "holdout-w3-edge-src-04",
+      "answer_path": "w3/edge-04.json"
+    },
+    {
+      "case_id": "w3-holdout-edge-05",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w3-edge-05",
+      "source_id": "holdout-w3-edge-src-05",
+      "answer_path": "w3/edge-05.json"
+    },
+    {
+      "case_id": "w3-holdout-edge-06",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w3-edge-06",
+      "source_id": "holdout-w3-edge-src-06",
+      "answer_path": "w3/edge-06.json"
+    },
+    {
+      "case_id": "w3-holdout-edge-07",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w3-edge-07",
+      "source_id": "holdout-w3-edge-src-07",
+      "answer_path": "w3/edge-07.json"
+    },
+    {
+      "case_id": "w3-holdout-edge-08",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": false,
+      "template_id": "holdout-w3-edge-08",
+      "source_id": "holdout-w3-edge-src-08",
+      "answer_path": "w3/edge-08.json"
+    },
+    {
+      "case_id": "w3-holdout-malformed-01",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": true,
+      "template_id": "holdout-w3-malformed-01",
+      "source_id": "holdout-w3-malformed-src-01",
+      "answer_path": "w3/malformed-01.json"
+    },
+    {
+      "case_id": "w3-holdout-malformed-02",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": true,
+      "template_id": "holdout-w3-malformed-02",
+      "source_id": "holdout-w3-malformed-src-02",
+      "answer_path": "w3/malformed-02.json"
+    },
+    {
+      "case_id": "w3-holdout-malformed-03",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w3-malformed-03",
+      "source_id": "holdout-w3-malformed-src-03",
+      "answer_path": "w3/malformed-03.json"
+    },
+    {
+      "case_id": "w3-holdout-malformed-04",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w3-malformed-04",
+      "source_id": "holdout-w3-malformed-src-04",
+      "answer_path": "w3/malformed-04.json"
+    },
+    {
+      "case_id": "w3-holdout-malformed-05",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w3-malformed-05",
+      "source_id": "holdout-w3-malformed-src-05",
+      "answer_path": "w3/malformed-05.json"
+    },
+    {
+      "case_id": "w3-holdout-malformed-06",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w3-malformed-06",
+      "source_id": "holdout-w3-malformed-src-06",
+      "answer_path": "w3/malformed-06.json"
+    },
+    {
+      "case_id": "w3-holdout-malformed-07",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w3-malformed-07",
+      "source_id": "holdout-w3-malformed-src-07",
+      "answer_path": "w3/malformed-07.json"
+    },
+    {
+      "case_id": "w3-holdout-malformed-08",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": false,
+      "template_id": "holdout-w3-malformed-08",
+      "source_id": "holdout-w3-malformed-src-08",
+      "answer_path": "w3/malformed-08.json"
+    }
+  ]
+}

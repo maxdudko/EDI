@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "case_id": "w3-holdout-edge-06",
+  "workflow": "w3",
+  "stratum": "edge",
+  "critical": false,
+  "template_id": "holdout-w3-edge-06",
+  "source_id": "holdout-w3-edge-src-06",
+  "input": {
+    "schema_version": 1,
+    "document": {
+      "records": [
+        {
+          "id": "h-g",
+          "value": 8
+        },
+        {
+          "id": "h-g",
+          "value": 9
+        }
+      ]
+    },
+    "record_path": "records",
+    "fields": [
+      "id",
+      "value"
+    ],
+    "key": "id"
+  },
+  "expected": {
+    "schema_version": 1,
+    "records": [
+      {
+        "id": "h-g",
+        "value": 8
+      }
+    ],
+    "summary": {
+      "count": 1,
+      "duplicate_count": 1
+    },
+    "errors": []
+  }
+}

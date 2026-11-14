@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "case_id": "w1-holdout-malformed-03",
+  "workflow": "w1",
+  "stratum": "malformed",
+  "critical": false,
+  "template_id": "holdout-w1-malformed-03",
+  "source_id": "holdout-w1-malformed-src-03",
+  "input": {
+    "schema_version": 1,
+    "text": "EVT|1800000031000|fatal|holdout-app|ready"
+  },
+  "expected": {
+    "schema_version": 1,
+    "events": [],
+    "errors": [
+      {
+        "line": 1,
+        "reason": "malformed_record"
+      }
+    ]
+  }
+}

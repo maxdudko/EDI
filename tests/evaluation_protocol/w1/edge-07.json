@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "case_id": "w1-holdout-edge-07",
+  "workflow": "w1",
+  "stratum": "edge",
+  "critical": false,
+  "template_id": "holdout-w1-edge-07",
+  "source_id": "holdout-w1-edge-src-07",
+  "input": {
+    "schema_version": 1,
+    "text": "EVT|1800000017000|warning|holdout-app|ready."
+  },
+  "expected": {
+    "schema_version": 1,
+    "events": [
+      {
+        "timestamp": "2027-01-15T08:00:17.000Z",
+        "severity": "warning",
+        "source": "holdout-app",
+        "message": "ready."
+      }
+    ],
+    "errors": []
+  }
+}

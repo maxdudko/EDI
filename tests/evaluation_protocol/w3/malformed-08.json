@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "case_id": "w3-holdout-malformed-08",
+  "workflow": "w3",
+  "stratum": "malformed",
+  "critical": false,
+  "template_id": "holdout-w3-malformed-08",
+  "source_id": "holdout-w3-malformed-src-08",
+  "input": {
+    "schema_version": 1,
+    "document": {
+      "records": [
+        {
+          "id": "h-l",
+          "value": 15
+        },
+        {
+          "value": 16
+        }
+      ]
+    },
+    "record_path": "records",
+    "fields": [
+      "id",
+      "value"
+    ],
+    "key": "id"
+  },
+  "expected": {
+    "schema_version": 1,
+    "records": [
+      {
+        "id": "h-l",
+        "value": 15
+      }
+    ],
+    "summary": {
+      "count": 1,
+      "duplicate_count": 0
+    },
+    "errors": [
+      {
+        "reason": "missing_field",
+        "path": "id",
+        "index": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "case_id": "w1-holdout-standard-06",
+  "workflow": "w1",
+  "stratum": "standard",
+  "critical": false,
+  "template_id": "holdout-w1-standard-06",
+  "source_id": "holdout-w1-standard-src-06",
+  "input": {
+    "schema_version": 1,
+    "text": "EVT|1800000000005|info|holdout-app|holdout-beta"
+  },
+  "expected": {
+    "schema_version": 1,
+    "events": [
+      {
+        "timestamp": "2027-01-15T08:00:00.005Z",
+        "severity": "info",
+        "source": "holdout-app",
+        "message": "holdout-beta"
+      }
+    ],
+    "errors": []
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "case_id": "w1-holdout-malformed-08",
+  "workflow": "w1",
+  "stratum": "malformed",
+  "critical": false,
+  "template_id": "holdout-w1-malformed-08",
+  "source_id": "holdout-w1-malformed-src-08",
+  "input": {
+    "schema_version": 1,
+    "text": "HOLD-BAD-ONE\nHOLD-BAD-TWO"
+  },
+  "expected": {
+    "schema_version": 1,
+    "events": [],
+    "errors": [
+      {
+        "line": 1,
+        "reason": "malformed_record"
+      },
+      {
+        "line": 2,
+        "reason": "malformed_record"
+      }
+    ]
+  }
+}

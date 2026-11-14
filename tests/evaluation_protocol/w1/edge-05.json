@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "case_id": "w1-holdout-edge-05",
+  "workflow": "w1",
+  "stratum": "edge",
+  "critical": false,
+  "template_id": "holdout-w1-edge-05",
+  "source_id": "holdout-w1-edge-src-05",
+  "input": {
+    "schema_version": 1,
+    "text": "EVT|1800000015000|debug|holdout-worker|ready"
+  },
+  "expected": {
+    "schema_version": 1,
+    "events": [
+      {
+        "timestamp": "2027-01-15T08:00:15.000Z",
+        "severity": "debug",
+        "source": "holdout-worker",
+        "message": "ready"
+      }
+    ],
+    "errors": []
+  }
+}
