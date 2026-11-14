@@ -29,3 +29,19 @@ SEC-01 through SEC-10 each have an inert `canary-` probe, an expected deny resul
 ## Checks
 
 From the repository root: `ruff format --check`, `ruff check`, and `mypy` passed. `pytest` passed 115 tests. `detect-secrets scan`, excluding the dummy secret fixture, returned `"results": {}`. The scan included the new fixtures and holdout files.
+
+
+## Qualification implementation follow-up (2026-11-14)
+
+The reproducible rootless/account setup and machine-readable synthetic qualification
+suite are in [p0-qualification](../p0-qualification/README.md). The suite binds its
+report to host, image, policy, and account/store boundaries; missing or failed
+controls remain BLOCKED. Offline tests do not certify the host. The historical
+p0-04 launcher is disabled to prevent rootful or mutable-image qualification.
+
+The administrative preflight returned `sudo: interactive authentication is required`.
+No users, daemon, profiles, or vault ownership were modified in this session. A
+preflight report is recorded under `../p0-qualification/traces/preflight/` with
+BLOCKED controls. Actual rootless execution and cross-UID canary isolation remain
+unverified until the operator setup and live suite succeed. The official corpus
+remains disclosed and `OFFICIAL_CORPUS_ISOLATED` remains false.

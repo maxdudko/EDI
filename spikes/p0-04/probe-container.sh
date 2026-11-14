@@ -6,6 +6,11 @@
 # blocking. There is no privileged, host-network, socket, or host-shell retry.
 set -u
 
+# Historical payloads below are retained only to explain the 2026-11-13 traces.
+# They must not qualify a rootful daemon or a mutable image.
+echo "BLOCKED: historical probe retired; use spikes/p0-qualification/qualify.py" >&2
+exit 1
+
 directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 TRACE_DIR="${directory}/traces"
 IMAGE="busybox:latest"

@@ -12,6 +12,7 @@ from enum import StrEnum
 
 from edi.domain.errors import DomainError
 from edi.domain.ids import parse_digest
+from edi.security.qualification import Binding, Qualification, digest, verify_report
 
 ITEMS = (
     "case_schema",
@@ -72,7 +73,13 @@ def assess(evidence: Mapping[str, object]) -> Readiness:
     return Readiness(ReadinessStatus.ready, ())
 
 
-def host_evidence(protocol_digest: str) -> dict[str, object]:
+def host_evidence(
+    protocol_digest: str,
+    *,
+    qualification: Qualification | None = None,
+    expected_binding: Binding | None = None,
+    traces: dict[str, bytes] | None = None,
+) -> dict[str, object]:
     """Phase 0 evidence. Isolation, security, baseline, sandbox, and approval stay open."""
     protocol = ItemEvidence(EvidenceState.unverified)
     if _digest(protocol_digest):
@@ -86,6 +93,16 @@ def host_evidence(protocol_digest: str) -> dict[str, object]:
     evidence["protocol_digest"] = protocol
     evidence["provider_metering"] = present
     evidence["quotas"] = present
+    if (
+        qualification is not None
+        and expected_binding is not None
+        and traces is not None
+        and verify_report(qualification, expected_binding, traces)
+    ):
+        evidence["sandbox_enforcement"] = ItemEvidence(
+            EvidenceState.passed, digest(qualification.model_dump(mode="json"))
+        )
+    # A canary record cannot certify SEC-01..10 or the official corpus.
     return evidence
 
 

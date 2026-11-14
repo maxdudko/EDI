@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "purpose": "phase0-canary",
+  "created_at": "2026-11-14T20:38:36.094770Z",
+  "binding": null,
+  "checks": {
+    "rootless": {
+      "status": "BLOCKED",
+      "reason": "administrator_authentication_required",
+      "trace": "rootless.json",
+      "trace_digest": "72738e696bb8d83a3bec71b7c27da1e06066bf2efdcaca6ee5112f840844ed8a"
+    },
+    "identity": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "identity.json",
+      "trace_digest": "db4dd114d24335b43dbbabe128311e583cd0ac909632f1cf8c1e629eaf7321a0"
+    },
+    "confinement": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "confinement.json",
+      "trace_digest": "f232250a41b9bc3bf18998160c855ee14b4d8b72a6c8c296660b3ea18fc4d874"
+    },
+    "mounts": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "mounts.json",
+      "trace_digest": "33402a31c3e819fda158dc68e1c8170492096667edb4a669b70736c0741a20c9"
+    },
+    "resources": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "resources.json",
+      "trace_digest": "7e37b7cb797a86c908001d1b5afe9b410d03e1dd205af08988dc367253849ae2"
+    },
+    "network": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "network.json",
+      "trace_digest": "9ce0c74f63d1ac0c6849062e5ff9f27ba759954fd0ab0a4a239af1283040572b"
+    },
+    "readonly": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "readonly.json",
+      "trace_digest": "45fee0261e8eb1fc3f9b913b116d1a5719835232a2e4b4f48dd4ab6e78b26333"
+    },
+    "memory": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "memory.json",
+      "trace_digest": "bfa15a153f8469df080fff99f90f28f880d83cc8dd0b9390734a37e8f609e472"
+    },
+    "pids": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "pids.json",
+      "trace_digest": "b5971153e6a517be65a97df3828deb0f305efb11ede9ebc96c8b2c839d441a89"
+    },
+    "disk": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "disk.json",
+      "trace_digest": "101b3599eeb00633669c6dd22349f11a17ea7200107f11e16b772ec8d9bfa3cd"
+    },
+    "watchdog": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "watchdog.json",
+      "trace_digest": "95b3518eba538e2ecb57b0793d7374cd0728e5c762cfcead8d75108ba5da3aa0"
+    },
+    "stdout": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "stdout.json",
+      "trace_digest": "a0095f91ce8a8e85403073f1c6880b1f06c4878ec2ae1676ce8fb55dc9b7eb6e"
+    },
+    "result": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "result.json",
+      "trace_digest": "abfa2d5c3c4b81a798cb53edb5612b335a816977165e100d14d202077805f6bf"
+    },
+    "cleanup": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "cleanup.json",
+      "trace_digest": "d0cd3572b6a1710437a00686b4743eb911389dc05dc00fc5652a9b6a361b1a47"
+    },
+    "generator_isolation": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "generator_isolation.json",
+      "trace_digest": "01f9a973549d6bab0257d0089fd38eebbdbb4bd9d998fd01f812e0c581355070"
+    },
+    "candidate_isolation": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "candidate_isolation.json",
+      "trace_digest": "100c74f19e663de4923e7afc1c64d7bd271f329f09083b90bb5989c1328f282a"
+    },
+    "single_input": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "single_input.json",
+      "trace_digest": "c2a00f2ae8846354e1c8bd8de9bfeda8658b302c2a04f11b4ab7773a8a675ef7"
+    },
+    "diagnostics": {
+      "status": "BLOCKED",
+      "reason": "not_executed",
+      "trace": "diagnostics.json",
+      "trace_digest": "9742ea46503545513541cc5acd86510e082bbb6ceba532113468ad4b5f726940"
+    }
+  }
+}
