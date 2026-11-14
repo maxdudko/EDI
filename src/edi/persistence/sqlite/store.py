@@ -7,6 +7,7 @@ Journal mode stays the SQLite default. WAL is not enabled.
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
 import sqlite3
 from collections.abc import Callable
@@ -400,11 +401,7 @@ def _read_nofollow(path: Path) -> bytes:
 
 def _write_exclusive(path: Path, data: bytes) -> None:
     """Link a complete temp file into the digest name. A crash leaves no partial digest."""
-    temporary = path.with_name(f".{path.name}.edi-partial")
-    if temporary.is_symlink():
-        raise PersistenceError("bundle write failed")
-    if temporary.is_file():
-        temporary.unlink()
+    temporary = path.with_name(f".edi-{secrets.token_hex(16)}.edi-partial")
     descriptor = os.open(temporary, _CREATE_FLAGS, 0o644)
     try:
         view = memoryview(data)

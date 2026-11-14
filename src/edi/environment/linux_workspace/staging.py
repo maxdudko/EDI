@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import stat
 import tarfile
@@ -53,10 +54,8 @@ def validate_inputs(
     now: datetime,
 ) -> tuple[str, ...]:
     """Record in-scope regular files. The returned paths are copied later."""
-    _revalidate(authority, grant_id, root, now, "stage_input")
-    root_fd = _open_directory(root)
+    root_fd = _open_authorized_workspace(authority, grant_id, root, now, "stage_input")
     try:
-        _revalidate(authority, grant_id, root, now, "stage_input")
         accepted: list[str] = []
         for relative in relative_paths:
             fd = _open_regular(root_fd, relative)
@@ -79,10 +78,10 @@ def copy_validated_inputs(
 ) -> tuple[str, ...]:
     """Copy each recorded path by opening it again with ``dir_fd``."""
     try:
-        _revalidate(authority, grant_id, root, now, "stage_input")
-        root_fd = _open_directory(root)
+        root_fd = _open_authorized_workspace(
+            authority, grant_id, root, now, "stage_input"
+        )
         try:
-            _revalidate(authority, grant_id, root, now, "stage_input")
             stage_fd = _open_directory(stage_dir)
             try:
                 return _copy_from_fds(root_fd, stage_fd, relative_paths, max_bytes)
@@ -128,12 +127,10 @@ def stage_archive(
     max_bytes: int = STAGED_INPUT_MAX_BYTES,
 ) -> tuple[str, ...]:
     """Copy regular archive members. The archive must already be inside the grant."""
-    _revalidate(authority, grant_id, root, now, "stage_input")
-    root_fd = _open_directory(root)
+    root_fd = _open_authorized_workspace(authority, grant_id, root, now, "stage_input")
     stream = None
     archive_fd = -1
     try:
-        _revalidate(authority, grant_id, root, now, "stage_input")
         archive_fd = _open_regular(root_fd, relative_archive)
         stream = os.fdopen(archive_fd, "rb")
         with tarfile.open(fileobj=stream, mode="r:") as archive_file:
@@ -166,13 +163,23 @@ def commit_output(
 ) -> None:
     """Stage, validate, authorize, publish, and verify one scratch output."""
     try:
-        _revalidate(authority, grant_id, workspace_root, now, "commit_output")
+        expected = _revalidate(
+            authority, grant_id, workspace_root, now, "commit_output"
+        )
         payload = _read_named(
             scratch_dir, scratch_name, min(max_bytes, SCRATCH_MAX_BYTES)
         )
         validated = _validate_output(payload)
-        _revalidate(authority, grant_id, workspace_root, now, "commit_output")
-        _commit_new(workspace_root, relative_dest, validated)
+        root_fd = _open_authorized_workspace(
+            authority, grant_id, workspace_root, now, "commit_output"
+        )
+        try:
+            info = os.fstat(root_fd)
+            if (info.st_dev, info.st_ino) != expected:
+                _refuse("workspace changed during output validation")
+            _commit_new(root_fd, relative_dest, validated)
+        finally:
+            os.close(root_fd)
     except DomainError:
         _discard_if_inactive(authority, grant_id, now, scratch_dir)
         raise
@@ -195,7 +202,7 @@ def _revalidate(
     root: Path,
     now: datetime,
     action: str,
-) -> tuple[PermissionGrant, Path]:
+) -> tuple[int, int]:
     """Read the live grant and refuse a root other than its bound directory."""
     grant, bound = authority.current(grant_id)
     if (
@@ -204,8 +211,28 @@ def _revalidate(
         or _grant_inactive(grant, now)
     ):
         _refuse("grant does not allow this file operation")
-    _same_workspace(root, bound, grant)
-    return grant, bound
+    return _same_workspace(root, bound, grant)
+
+
+def _open_authorized_workspace(
+    authority: WorkspaceAuthority,
+    grant_id: str,
+    root: Path,
+    now: datetime,
+    action: str,
+) -> int:
+    """Bind the live grant to the descriptor used for every subsequent access."""
+    expected = _revalidate(authority, grant_id, root, now, action)
+    descriptor = _open_directory(root)
+    try:
+        info = os.fstat(descriptor)
+        current = _revalidate(authority, grant_id, root, now, action)
+        if (info.st_dev, info.st_ino) != expected or current != expected:
+            _refuse("workspace changed while opening the authorized scope")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
 
 
 def _discard_if_inactive(
@@ -222,12 +249,16 @@ def _discard_if_inactive(
         discard_scratch(scratch_dir)
 
 
-def _same_workspace(offered: Path, bound: Path, grant: PermissionGrant) -> None:
-    if _directory_identity(offered) != _directory_identity(bound):
+def _same_workspace(
+    offered: Path, bound: Path, grant: PermissionGrant
+) -> tuple[int, int]:
+    identity = _directory_identity(bound)
+    if _directory_identity(offered) != identity:
         _refuse("workspace root is not the authorized scope")
     parts = tuple(grant.resource_scope.split("/"))
     if bound.parts[-len(parts) :] != parts:
         _refuse("workspace root is not the authorized scope")
+    return identity
 
 
 def _directory_identity(path: Path) -> tuple[int, int]:
@@ -263,8 +294,7 @@ def _validate_output(payload: bytes) -> bytes:
     return payload
 
 
-def _commit_new(root: Path, relative: str, payload: bytes) -> None:
-    root_fd = _open_directory(root)
+def _commit_new(root_fd: int, relative: str, payload: bytes) -> None:
     parent_fd = -1
     owns_parent = False
     try:
@@ -280,7 +310,6 @@ def _commit_new(root: Path, relative: str, payload: bytes) -> None:
     finally:
         if owns_parent:
             os.close(parent_fd)
-        os.close(root_fd)
 
 
 def _verify(parent_fd: int, name: str, payload: bytes) -> None:
@@ -460,8 +489,7 @@ def _open_or_create_dir(parent_fd: int, name: str) -> int:
 def _write_new(parent_fd: int, name: str, payload: bytes) -> None:
     """Publish bytes by linking a complete temp file. The final name is never partial."""
     _refuse_existing(parent_fd, name)
-    temporary = f".{name}.edi-partial"
-    _unlink_regular(parent_fd, temporary)
+    temporary = f".edi-{secrets.token_hex(16)}.edi-partial"
     try:
         fd = os.open(temporary, _CREATE_FLAGS, 0o644, dir_fd=parent_fd)
     except OSError as exc:
@@ -508,21 +536,6 @@ def _write_all(fd: int, payload: bytes) -> None:
         if written == 0:
             raise OSError("output write stalled")
         view = view[written:]
-
-
-def _unlink_regular(parent_fd: int, name: str) -> None:
-    try:
-        info = os.lstat(name, dir_fd=parent_fd)
-    except FileNotFoundError:
-        return
-    except OSError as exc:
-        raise DomainError(
-            DomainErrorCode.invalid_permission,
-            "output destination cannot be created",
-        ) from exc
-    if not stat.S_ISREG(info.st_mode):
-        _refuse("output destination cannot be created")
-    _unlink(parent_fd, name)
 
 
 def _refuse_existing(parent_fd: int, name: str) -> None:

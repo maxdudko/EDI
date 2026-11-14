@@ -418,3 +418,15 @@ def _report(digest: str, verdict: str = "PASS") -> EvaluationReport:
             "verdict": verdict,
         }
     )
+
+
+def test_bundle_publication_preserves_existing_partial_name(tmp_path: Path) -> None:
+    store = tmp_path / "bundles"
+    store.mkdir()
+    data, digest = _pinned()
+    existing = store / f".{digest}.edi-partial"
+    existing.write_bytes(b"another writer's data")
+    store_bundle(store, data, digest)
+    assert existing.read_bytes() == b"another writer's data"
+    assert read_bundle(store, digest) == data
+    assert {p.name for p in store.iterdir()} == {existing.name, digest}

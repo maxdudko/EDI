@@ -55,3 +55,22 @@ This proof is host file I/O on trees the test created. It does not authorize ski
 ## Checks
 
 From the repository root: `ruff format --check`, `ruff check`, and `mypy` passed. `pytest` passed 68 tests. `detect-secrets scan`, excluding the dummy secret fixture, returned `"results": {}`.
+
+
+## Workspace and publication regression fixes (2026-11-14)
+
+Workspace access now captures the authorized device/inode before opening the
+root and compares it with `fstat` of the descriptor and a fresh grant lookup.
+Validation, input copying, and archive staging use that verified descriptor.
+Copy-back also preserves the identity observed before output validation and
+publishes through the verified descriptor without reopening the root path.
+Regression tests swap the root during open, both with and without restoring its
+name, and during output validation. Each swap is refused without copying the
+outside canary or publishing output; rejected descriptors are closed.
+
+Temporary publication names are random and exclusively created. Existing
+`.<destination>.edi-partial` files are preserved, and a random-name collision
+fails without deleting the colliding file. Only a temp file created by the
+current call is cleaned up. Bundle publication uses the same naming policy.
+Crash leftovers are retained for separate recovery rather than unlinked based
+only on their names. These fixes do not close the sandbox or Phase 0 gate.

@@ -571,3 +571,117 @@ def _write_archive(path: Path, members: list[tarfile.TarInfo]) -> None:
         for member in members:
             payload = io.BytesIO(CANARY) if member.isfile() else None
             archive.addfile(member, payload)
+
+
+@pytest.mark.parametrize("operation", ["validate", "copy", "archive", "commit"])
+@pytest.mark.parametrize("restore_path", [True, False])
+def test_root_swap_during_open_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, restore_path: bool
+) -> None:
+    from edi.environment.linux_workspace import staging
+
+    workspace = _workspace(tmp_path)
+    outside = _outside(tmp_path).parent
+    stage = _stage(tmp_path)
+    scratch = _scratch(tmp_path, VALID_OUTPUT)
+    _write_archive(outside / "bundle.tar", [_regular("marker.txt", CANARY)])
+    authority, grant = _bound(workspace)
+    original_open = staging._open_directory
+    captured: list[int] = []
+
+    def swap_and_open(path: Path) -> int:
+        if path != workspace:
+            return original_open(path)
+        workspace.rename(tmp_path / "saved")
+        outside.rename(workspace)
+        descriptor = original_open(workspace)
+        captured.append(descriptor)
+        if restore_path:
+            workspace.rename(outside)
+            (tmp_path / "saved").rename(workspace)
+        return descriptor
+
+    monkeypatch.setattr(staging, "_open_directory", swap_and_open)
+    with pytest.raises(DomainError):
+        if operation == "validate":
+            validate_inputs(authority, grant.id, workspace, ["marker.txt"], now=NOW)
+        elif operation == "copy":
+            copy_validated_inputs(
+                authority, grant.id, workspace, ["marker.txt"], stage, now=NOW
+            )
+        elif operation == "archive":
+            stage_archive(authority, grant.id, workspace, "bundle.tar", stage, now=NOW)
+        else:
+            commit_output(
+                authority,
+                grant.id,
+                scratch,
+                "out.json",
+                workspace,
+                "result.json",
+                now=NOW,
+            )
+    assert captured
+    for descriptor in captured:
+        with pytest.raises(OSError):
+            os.fstat(descriptor)
+    assert list(stage.iterdir()) == []
+    assert not list(tmp_path.rglob("result.json"))
+
+
+def test_copy_back_preserves_existing_partial_name(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    existing = workspace / ".result.json.edi-partial"
+    existing.write_bytes(ORIGINAL)
+    scratch = _scratch(tmp_path, VALID_OUTPUT)
+    authority, grant = _bound(workspace)
+    commit_output(
+        authority, grant.id, scratch, "out.json", workspace, "result.json", now=NOW
+    )
+    assert existing.read_bytes() == ORIGINAL
+    assert (workspace / "result.json").read_bytes() == VALID_OUTPUT
+    assert {p.name for p in workspace.iterdir()} == {existing.name, "result.json"}
+
+
+def test_copy_back_temp_collision_preserves_existing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from edi.environment.linux_workspace import staging
+
+    workspace = _workspace(tmp_path)
+    existing = workspace / ".edi-collision.edi-partial"
+    existing.write_bytes(ORIGINAL)
+    scratch = _scratch(tmp_path, VALID_OUTPUT)
+    authority, grant = _bound(workspace)
+    monkeypatch.setattr(staging.secrets, "token_hex", lambda n: "collision")
+    with pytest.raises(DomainError):
+        commit_output(
+            authority, grant.id, scratch, "out.json", workspace, "result.json", now=NOW
+        )
+    assert existing.read_bytes() == ORIGINAL
+    assert not (workspace / "result.json").exists()
+
+
+def test_copy_back_rejects_workspace_replaced_during_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from edi.environment.linux_workspace import staging
+
+    workspace = _workspace(tmp_path)
+    outside = _outside(tmp_path).parent
+    scratch = _scratch(tmp_path, VALID_OUTPUT)
+    authority, grant = _bound(workspace)
+    validate = staging._validate_output
+
+    def swap_workspace(payload: bytes) -> bytes:
+        workspace.rename(tmp_path / "saved")
+        outside.rename(workspace)
+        return validate(payload)
+
+    monkeypatch.setattr(staging, "_validate_output", swap_workspace)
+    with pytest.raises(DomainError):
+        commit_output(
+            authority, grant.id, scratch, "out.json", workspace, "result.json", now=NOW
+        )
+    assert not list(tmp_path.rglob("result.json"))
+    assert (workspace / "marker.txt").read_bytes() == CANARY
