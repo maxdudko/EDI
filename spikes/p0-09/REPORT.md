@@ -14,13 +14,19 @@ The sealed body records the eval-plan §§6–7 gates and budgets, the pinned `g
 
 ## Readiness
 
-The host snapshot is `NOT_READY`. Case schema, fixture inventory, the protocol digest, provider metering, and quota tests are present. These items are unsatisfied: security qualification, corpus isolation, baseline, sandbox enforcement, approval binding, reuse and rollback, and negative tests. A placeholder or empty value cannot produce `READY`.
+The host snapshot is `NOT_READY`. Case schema, fixture inventory, the protocol digest, provider metering, and quota tests are present as typed `PASS` evidence. These items are unverified: security qualification, corpus isolation, baseline, sandbox enforcement, approval binding, reuse and rollback, and negative tests. A string, a boolean, or a `PASS` without the required digest cannot produce `READY`. The in-repo holdout was visible to development tools, so fixture files and an owner name are not corpus isolation.
 
 ## Feasibility
 
-Twenty-four sequential `echo` jobs, using the provisional flags in [spikes/p0-04/probe-container.sh](../p0-04/probe-container.sh), finished in 5860 ms. The P0-07 calls and one additional redacted call give an observed mean of 1896 ms. Extended across the recorded EvolutionRun call ceiling, the correctness bound is 43780 ms. That fits the recorded 20-minute lifetime, so this slice does not propose a new protocol version.
+This section separates what was measured from what was assumed.
 
-The latency track's frozen maximum remains the one in eval-plan §6.3. It is not a reason to change `edi-skill-eval/v1`.
+Measured: 24 sequential `echo ready` jobs, using the provisional flags in [spikes/p0-04/probe-container.sh](../p0-04/probe-container.sh), finished in 5860 ms. The image id in the trace is a label and `image_qualified=no`. The three P0-07 calls took 1988 ms, 1680 ms, and 1753 ms. One additional redacted call took 2163 ms. The mean of those four calls is 1896 ms.
+
+Extrapolated: `5860 + 1896 × 20 = 43780` ms. That arithmetic uses the EvolutionRun call ceiling from eval-plan §7. It is not a measured EvolutionRun.
+
+Omitted from the bound: candidate generation, packaging, validation, sandbox startup beyond these short echo jobs, repeated attempts, skill evaluation, reporting, and cleanup.
+
+Unresolved: the sandbox is not qualified, so this dry-run does not qualify an EvolutionRun. The frozen 20-minute lifetime is unchanged. The extrapolated correctness bound is under that lifetime, and this slice does not propose a new protocol version. The latency track's frozen maximum remains the one in eval-plan §6.3. It is not a reason to change `edi-skill-eval/v1`.
 
 ## Checks
 

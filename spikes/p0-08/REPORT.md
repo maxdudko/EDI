@@ -18,7 +18,7 @@ W1 keeps valid `EVT` lines and records a malformed line as `malformed_record`. M
 
 The development builder emits 12 cases per contract from `dev-` template and source ids. It does not read the holdout. The two public examples are development cases.
 
-The protected inventory has 24 cases per contract: 8 standard, 8 edge, and 8 malformed, with 6 critical labels (2 in each stratum). Answer keys live only under `tests/evaluation_protocol/`. Protected template and source ids use a `holdout-` prefix. Canonical input digests are disjoint from the development set. `edi.agent`, `edi.evolution`, `edi.skills`, and the development builder do not reference that directory. Root `fixtures/` stays README-only.
+The protected inventory has 24 cases per contract: 8 standard, 8 edge, and 8 malformed, with 6 critical labels (2 in each stratum). Answer keys live under `tests/evaluation_protocol/` in this repository. They were visible while the inventory was written, so those cases are not independent for official evaluation. A named owner does not hide the files. `OFFICIAL_CORPUS_ISOLATED` in [src/edi/evaluation/isolation.py](../../src/edi/evaluation/isolation.py) stays false, and corpus isolation stays unverified. Protected template and source ids use a `holdout-` prefix. Canonical input digests are disjoint from the development set. `edi.agent`, `edi.evolution`, `edi.skills`, and the development builder do not reference that directory. Root `fixtures/` stays README-only. The existing files are kept.
 
 This inventory is not yet an `edi-skill-eval/v1` digest.
 

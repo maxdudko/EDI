@@ -16,11 +16,11 @@ Every connection sets `foreign_keys=ON` and `busy_timeout=5000`. The timeout is 
 
 An unknown `skill_id` and a pointer to a missing version are rejected. Applying `0001_activation.sql` a second time does not insert another migration row.
 
-Activation reads the sealed bytes, then calls `transition_skill_version`. The new version moves `awaiting_approval -> active` only for an operator with a `PASS` report whose candidate digest matches. The previous active version moves to `inactive` through the host-recovery edge, and that row stays in the table. Both updates and the pointer change commit in one `BEGIN IMMEDIATE` transaction.
+Activation reads the sealed bytes, checks a separate unconsumed approval, then calls `transition_skill_version`. The approval must be `APPROVED`, unexpired, unbound to a consumed time, and carry the same run id, candidate digest, and report digest. The spike does not store or consume that approval. That remains the promotion controller. There is no public pointer assignment. The new version moves `awaiting_approval -> active` only for an operator with a `PASS` report whose candidate digest matches, and the version row must belong to that skill. The previous active version moves to `inactive` through the host-recovery edge, and that row stays in the table. Both updates and the pointer change commit in one `BEGIN IMMEDIATE` transaction.
 
 ## Bundle
 
-The checked-in fixture seals to `65c4c2b0e5a5d2a13d1b88ed43af75ccbd365feb628c4402c98fe25a6f4fcf0c`. A second construction of the same object produces that digest. The bytes are written to `<store>/<digest>` with `O_EXCL`. The same bytes may be stored again. Different bytes for that digest are refused, and the existing file is not opened for writing. Lookup and activation recompute the digest.
+The checked-in fixture seals to `65c4c2b0e5a5d2a13d1b88ed43af75ccbd365feb628c4402c98fe25a6f4fcf0c`. A second construction of the same object produces that digest. The bytes are written to a temp file in the store directory, fsynced, and linked to `<store>/<digest>`. A crash during the write leaves the temp name, not the digest name. `link` does not cross filesystems. The same bytes may be stored again. Different bytes for that digest are refused, and the existing file is not opened for writing. Lookup and activation recompute the digest.
 
 ## Crash matrix
 
@@ -31,7 +31,8 @@ The checked-in fixture seals to `65c4c2b0e5a5d2a13d1b88ed43af75ccbd365feb628c440
 | Pointer update closed before `COMMIT` | A new connection still has the old `active_version_id`. |
 | After commit | A new connection sees the new pointer and matching bytes. The previous version is `inactive` and still present. |
 | Bundle bytes changed on disk | `digest_mismatch`. Activation leaves the old pointer in place. |
-| `FAIL` report | `ineligible_promotion`. The pointer stays on the previous version. |
+| `FAIL` report, rejected approval, consumed approval, expired approval, or a digest mismatch | `ineligible_promotion`. The pointer stays on the previous version. |
+| Version that belongs to another skill | The pointer stays unchanged. |
 | Backup after commit, then the live file is altered | Reconciliation reports the live digest as corrupt and does not choose another version. Restore rebuilds the database and both bundle files. The restored pointer names the authorized digest and the bytes match. |
 
 `uv run pytest tests/integration/test_activation_store.py` passed 12 tests.

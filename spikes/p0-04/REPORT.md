@@ -53,3 +53,11 @@ VM or microVM isolation is mandatory before untrusted execution while rootless o
 ## Follow-up
 
 Qualify a rootless daemon or a daemon with user-namespace remapping, or move the runner to a VM or microVM, and repeat these probes there. ADR-0003 stays proposed until that qualification. Staging and copy-back are a later spike and are not authorized by this one.
+
+## Recheck 2026-11-14
+
+Read-only host check. No daemon setting, package, or container was changed.
+
+Docker Engine is still 29.9.3. `/etc/docker/daemon.json` is absent. `docker info` security options are AppArmor (default), seccomp (builtin), and cgroup namespaces. User-namespace remapping is not configured. `/var/run/docker.sock` is `root:docker`. `/run/user/1000/docker.sock` is absent and the user Docker service is inactive. Podman is absent. `rootlesskit` is installed, and the kernel allows unprivileged user namespaces (`kernel.unprivileged_userns_clone = 1`), but no rootless daemon is running. That is not qualification.
+
+The smallest compliant next step is still an operator-approved rootless daemon or a daemon with user-namespace remapping, with these probes repeated there. A VM or microVM remains the path while that is absent. Live stdout truncation, structured output size, and memory enforcement without a swap ceiling stay unverified. P0-04 stays blocking. ADR-0003 stays proposed.

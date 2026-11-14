@@ -2,8 +2,13 @@
 
 This module copies disposable files through directory file descriptors.
 ``os.open(..., dir_fd=)`` is the ``openat`` call, used with ``O_NOFOLLOW``.
-It does not start a process, import SQLite, or qualify the sandbox. Size
-defaults match the sandbox test-job caps in docs/plan.md and are not a new gate.
+A caller supplies a grant id and a directory. The live authority must return
+that same directory, and the directory name must end with the grant scope.
+Publication writes a temp file in the destination directory, fsyncs it, and
+links it to the final name. ``link`` stays on one filesystem. A crash during
+the write leaves the temp name, not the final name. Several files are not one
+transaction. It does not start a process, import SQLite, or qualify the sandbox.
+Size defaults match the sandbox test-job caps in docs/plan.md and are not a new gate.
 """
 
 from __future__ import annotations
@@ -16,10 +21,18 @@ import tarfile
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, Protocol
 
 from edi.domain.errors import DomainError, DomainErrorCode
 from edi.domain.models import PermissionGrant
+
+
+class WorkspaceAuthority(Protocol):
+    """Live grant record. Callers do not choose the workspace directory."""
+
+    def current(self, grant_id: str) -> tuple[PermissionGrant, Path]:
+        """Return the current grant and the real directory bound to it."""
+
 
 # Sandbox test-job caps recorded in docs/plan.md.
 STAGED_INPUT_MAX_BYTES = 64 * 1024 * 1024
@@ -32,16 +45,18 @@ _CREATE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOE
 
 
 def validate_inputs(
-    grant: PermissionGrant,
+    authority: WorkspaceAuthority,
+    grant_id: str,
     root: Path,
     relative_paths: Sequence[str],
     *,
     now: datetime,
 ) -> tuple[str, ...]:
     """Record in-scope regular files. The returned paths are copied later."""
-    _authorize(grant, now, "stage_input")
+    _revalidate(authority, grant_id, root, now, "stage_input")
     root_fd = _open_directory(root)
     try:
+        _revalidate(authority, grant_id, root, now, "stage_input")
         accepted: list[str] = []
         for relative in relative_paths:
             fd = _open_regular(root_fd, relative)
@@ -53,7 +68,8 @@ def validate_inputs(
 
 
 def copy_validated_inputs(
-    grant: PermissionGrant,
+    authority: WorkspaceAuthority,
+    grant_id: str,
     root: Path,
     relative_paths: Sequence[str],
     stage_dir: Path,
@@ -63,19 +79,20 @@ def copy_validated_inputs(
 ) -> tuple[str, ...]:
     """Copy each recorded path by opening it again with ``dir_fd``."""
     try:
-        _authorize(grant, now, "stage_input")
-    except DomainError:
-        discard_scratch(stage_dir)
-        raise
-    root_fd = _open_directory(root)
-    try:
-        stage_fd = _open_directory(stage_dir)
+        _revalidate(authority, grant_id, root, now, "stage_input")
+        root_fd = _open_directory(root)
         try:
-            return _copy_from_fds(root_fd, stage_fd, relative_paths, max_bytes)
+            _revalidate(authority, grant_id, root, now, "stage_input")
+            stage_fd = _open_directory(stage_dir)
+            try:
+                return _copy_from_fds(root_fd, stage_fd, relative_paths, max_bytes)
+            finally:
+                os.close(stage_fd)
         finally:
-            os.close(stage_fd)
-    finally:
-        os.close(root_fd)
+            os.close(root_fd)
+    except DomainError:
+        _discard_if_inactive(authority, grant_id, now, stage_dir)
+        raise
 
 
 def _copy_from_fds(
@@ -101,29 +118,32 @@ def _copy_from_fds(
 
 
 def stage_archive(
-    grant: PermissionGrant,
-    archive: Path,
+    authority: WorkspaceAuthority,
+    grant_id: str,
+    root: Path,
+    relative_archive: str,
     stage_dir: Path,
     *,
     now: datetime,
     max_bytes: int = STAGED_INPUT_MAX_BYTES,
 ) -> tuple[str, ...]:
-    """Copy regular archive members. Unsafe members are refused before any write."""
-    _authorize(grant, now, "stage_input")
-    archive_fd = os.open(archive, _READ_FLAGS)
+    """Copy regular archive members. The archive must already be inside the grant."""
+    _revalidate(authority, grant_id, root, now, "stage_input")
+    root_fd = _open_directory(root)
     stream = None
+    archive_fd = -1
     try:
-        info = os.fstat(archive_fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            _refuse("archive is not a single regular file")
+        _revalidate(authority, grant_id, root, now, "stage_input")
+        archive_fd = _open_regular(root_fd, relative_archive)
         stream = os.fdopen(archive_fd, "rb")
         with tarfile.open(fileobj=stream, mode="r:") as archive_file:
             staged = _read_archive_members(archive_file, max_bytes)
     finally:
-        if stream is None:
+        if stream is None and archive_fd >= 0:
             os.close(archive_fd)
-        elif not stream.closed:
+        elif stream is not None and not stream.closed:
             stream.close()
+        os.close(root_fd)
     stage_fd = _open_directory(stage_dir)
     try:
         for name, payload in staged:
@@ -134,7 +154,8 @@ def stage_archive(
 
 
 def commit_output(
-    grant: PermissionGrant,
+    authority: WorkspaceAuthority,
+    grant_id: str,
     scratch_dir: Path,
     scratch_name: str,
     workspace_root: Path,
@@ -143,18 +164,17 @@ def commit_output(
     now: datetime,
     max_bytes: int = STRUCTURED_OUTPUT_MAX_BYTES,
 ) -> None:
-    """Stage, validate, authorize, commit, and verify one scratch output."""
+    """Stage, validate, authorize, publish, and verify one scratch output."""
     try:
-        _authorize(grant, now, "commit_output")
+        _revalidate(authority, grant_id, workspace_root, now, "commit_output")
         payload = _read_named(
             scratch_dir, scratch_name, min(max_bytes, SCRATCH_MAX_BYTES)
         )
         validated = _validate_output(payload)
-        _authorize(grant, now, "commit_output")
+        _revalidate(authority, grant_id, workspace_root, now, "commit_output")
         _commit_new(workspace_root, relative_dest, validated)
     except DomainError:
-        if _grant_inactive(grant, now):
-            discard_scratch(scratch_dir)
+        _discard_if_inactive(authority, grant_id, now, scratch_dir)
         raise
     discard_scratch(scratch_dir)
 
@@ -169,9 +189,58 @@ def discard_scratch(scratch_dir: Path) -> None:
     shutil.rmtree(scratch_dir)
 
 
-def _authorize(grant: PermissionGrant, now: datetime, action: str) -> None:
-    if action not in grant.actions or _grant_inactive(grant, now):
+def _revalidate(
+    authority: WorkspaceAuthority,
+    grant_id: str,
+    root: Path,
+    now: datetime,
+    action: str,
+) -> tuple[PermissionGrant, Path]:
+    """Read the live grant and refuse a root other than its bound directory."""
+    grant, bound = authority.current(grant_id)
+    if (
+        grant.id != grant_id
+        or action not in grant.actions
+        or _grant_inactive(grant, now)
+    ):
         _refuse("grant does not allow this file operation")
+    _same_workspace(root, bound, grant)
+    return grant, bound
+
+
+def _discard_if_inactive(
+    authority: WorkspaceAuthority,
+    grant_id: str,
+    now: datetime,
+    scratch_dir: Path,
+) -> None:
+    try:
+        grant, _bound = authority.current(grant_id)
+    except DomainError:
+        return
+    if _grant_inactive(grant, now):
+        discard_scratch(scratch_dir)
+
+
+def _same_workspace(offered: Path, bound: Path, grant: PermissionGrant) -> None:
+    if _directory_identity(offered) != _directory_identity(bound):
+        _refuse("workspace root is not the authorized scope")
+    parts = tuple(grant.resource_scope.split("/"))
+    if bound.parts[-len(parts) :] != parts:
+        _refuse("workspace root is not the authorized scope")
+
+
+def _directory_identity(path: Path) -> tuple[int, int]:
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "workspace root is not the authorized scope",
+        ) from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        _refuse("workspace root is not the authorized scope")
+    return info.st_dev, info.st_ino
 
 
 def _grant_inactive(grant: PermissionGrant, now: datetime) -> bool:
@@ -389,27 +458,71 @@ def _open_or_create_dir(parent_fd: int, name: str) -> int:
 
 
 def _write_new(parent_fd: int, name: str, payload: bytes) -> None:
+    """Publish bytes by linking a complete temp file. The final name is never partial."""
+    _refuse_existing(parent_fd, name)
+    temporary = f".{name}.edi-partial"
+    _unlink_regular(parent_fd, temporary)
     try:
-        fd = os.open(name, _CREATE_FLAGS, 0o644, dir_fd=parent_fd)
+        fd = os.open(temporary, _CREATE_FLAGS, 0o644, dir_fd=parent_fd)
     except OSError as exc:
         raise DomainError(
             DomainErrorCode.invalid_permission,
             "output destination cannot be created",
         ) from exc
     try:
-        view = memoryview(payload)
-        while view:
-            written = os.write(fd, view)
-            view = view[written:]
+        _write_all(fd, payload)
         os.fsync(fd)
     except OSError as exc:
         os.close(fd)
-        _unlink(parent_fd, name)
+        _unlink(parent_fd, temporary)
         raise DomainError(
             DomainErrorCode.invalid_permission,
             "output destination cannot be created",
         ) from exc
     os.close(fd)
+    try:
+        os.link(
+            temporary,
+            name,
+            src_dir_fd=parent_fd,
+            dst_dir_fd=parent_fd,
+            follow_symlinks=False,
+        )
+    except FileExistsError:
+        _unlink(parent_fd, temporary)
+        _refuse("output destination already exists")
+    except OSError as exc:
+        _unlink(parent_fd, temporary)
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "output destination cannot be created",
+        ) from exc
+    _unlink(parent_fd, temporary)
+    os.fsync(parent_fd)
+
+
+def _write_all(fd: int, payload: bytes) -> None:
+    view = memoryview(payload)
+    while view:
+        written = os.write(fd, view)
+        if written == 0:
+            raise OSError("output write stalled")
+        view = view[written:]
+
+
+def _unlink_regular(parent_fd: int, name: str) -> None:
+    try:
+        info = os.lstat(name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "output destination cannot be created",
+        ) from exc
+    if not stat.S_ISREG(info.st_mode):
+        _refuse("output destination cannot be created")
+    _unlink(parent_fd, name)
 
 
 def _refuse_existing(parent_fd: int, name: str) -> None:

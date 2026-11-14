@@ -1,7 +1,7 @@
 """Host checklist for Evaluation Readiness.
 
-A missing or placeholder item stays NOT_READY. This module does not grant a
-verdict or installation permission.
+A missing, failed, or unverified item stays NOT_READY. A nonempty string is
+not evidence. This module does not grant a verdict or installation permission.
 """
 
 from __future__ import annotations
@@ -9,6 +9,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+
+from edi.domain.errors import DomainError
+from edi.domain.ids import parse_digest
 
 ITEMS = (
     "case_schema",
@@ -24,12 +27,29 @@ ITEMS = (
     "reuse_rollback",
     "negative_tests",
 )
-_PLACEHOLDERS = {"", "placeholder", "todo", "tbd"}
+_DIGEST_ITEMS = frozenset(
+    {"protocol_digest", "security_qualification", "sandbox_enforcement"}
+)
+
+
+class EvidenceState(StrEnum):
+    passed = "PASS"
+    failed = "FAIL"
+    missing = "MISSING"
+    unverified = "UNVERIFIED"
 
 
 class ReadinessStatus(StrEnum):
     ready = "READY"
     not_ready = "NOT_READY"
+
+
+@dataclass(frozen=True)
+class ItemEvidence:
+    """One checklist item. PASS is accepted only with the digest that item requires."""
+
+    state: EvidenceState
+    digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -39,13 +59,13 @@ class Readiness:
 
 
 def assess(evidence: Mapping[str, object]) -> Readiness:
-    """Return READY only when every checklist item is satisfied."""
+    """Return READY only when every checklist item is verified evidence."""
     reasons: list[str] = []
     for item in ITEMS:
         if item not in evidence:
             reasons.append(f"{item} missing")
             continue
-        if not _satisfied(evidence[item]):
+        if not _satisfied(item, evidence[item]):
             reasons.append(f"{item} unsatisfied")
     if reasons:
         return Readiness(ReadinessStatus.not_ready, tuple(reasons))
@@ -53,19 +73,35 @@ def assess(evidence: Mapping[str, object]) -> Readiness:
 
 
 def host_evidence(protocol_digest: str) -> dict[str, object]:
-    """Phase 0 evidence. Security, baseline, sandbox, approval, and recovery are open."""
-    evidence: dict[str, object] = dict.fromkeys(ITEMS, False)
-    evidence["case_schema"] = True
-    evidence["fixture_inventory"] = True
-    evidence["protocol_digest"] = protocol_digest
-    evidence["provider_metering"] = True
-    evidence["quotas"] = True
+    """Phase 0 evidence. Isolation, security, baseline, sandbox, and approval stay open."""
+    protocol = ItemEvidence(EvidenceState.unverified)
+    if _digest(protocol_digest):
+        protocol = ItemEvidence(EvidenceState.passed, protocol_digest)
+    present = ItemEvidence(EvidenceState.passed)
+    evidence: dict[str, object] = {
+        item: ItemEvidence(EvidenceState.unverified) for item in ITEMS
+    }
+    evidence["case_schema"] = present
+    evidence["fixture_inventory"] = present
+    evidence["protocol_digest"] = protocol
+    evidence["provider_metering"] = present
+    evidence["quotas"] = present
     return evidence
 
 
-def _satisfied(value: object) -> bool:
-    if value is True:
-        return True
-    if isinstance(value, str):
-        return value.strip().lower() not in _PLACEHOLDERS
-    return False
+def _satisfied(item: str, value: object) -> bool:
+    if not isinstance(value, ItemEvidence) or value.state is not EvidenceState.passed:
+        return False
+    if item == "baseline":
+        return value.digest == "unsupported" or _digest(value.digest)
+    if item in _DIGEST_ITEMS:
+        return _digest(value.digest)
+    return value.digest == "" or _digest(value.digest)
+
+
+def _digest(value: str) -> bool:
+    try:
+        parse_digest(value)
+    except DomainError:
+        return False
+    return True

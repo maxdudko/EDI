@@ -95,6 +95,9 @@ def run(key: str) -> str:
         and bool(observed)
         and fits_evolution_lifetime(job_total, per_call)
     )
+    # The bound adds measured echo-job time to the mean of a few model calls,
+    # then multiplies that mean by the call ceiling. It omits generation,
+    # packaging, validation, skill execution, retries, reporting, and cleanup.
     change = "no" if fits else "unmeasured" if job_status != "measured" else "proposed"
     lines = [
         "status=recorded",

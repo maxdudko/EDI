@@ -19,6 +19,27 @@ from edi.environment.linux_workspace.staging import (
     validate_inputs,
 )
 
+
+class _Record:
+    def __init__(self, grant: PermissionGrant, root: Path) -> None:
+        self.grant = grant
+        self.root = root
+
+    def current(self, grant_id: str) -> tuple[PermissionGrant, Path]:
+        if grant_id != self.grant.id:
+            raise DomainError(
+                DomainErrorCode.invalid_permission, "grant is not recorded"
+            )
+        return self.grant, self.root
+
+
+def _bound(
+    root: Path, grant: PermissionGrant | None = None
+) -> tuple[_Record, PermissionGrant]:
+    current = _grant() if grant is None else grant
+    return _Record(current, root), current
+
+
 CANARY = b"canary-outside-scope"
 ORIGINAL = b"original-bytes"
 NOW = datetime(2026, 11, 13, tzinfo=UTC)
@@ -76,8 +97,10 @@ def test_regular_file_is_staged_without_the_outside_canary(tmp_path: Path) -> No
     (notes / "inside.txt").write_bytes(b"inside-scope")
     stage = _stage(tmp_path)
 
+    authority, grant = _bound(workspace)
     copied = copy_validated_inputs(
-        _grant(),
+        authority,
+        grant.id,
         workspace,
         ["notes/inside.txt"],
         stage,
@@ -96,8 +119,11 @@ def test_symlink_is_not_staged(tmp_path: Path) -> None:
     (workspace / "link.txt").symlink_to(marker)
     stage = _stage(tmp_path)
 
+    authority, grant = _bound(workspace)
     with pytest.raises(DomainError) as caught:
-        copy_validated_inputs(_grant(), workspace, ["link.txt"], stage, now=NOW)
+        copy_validated_inputs(
+            authority, grant.id, workspace, ["link.txt"], stage, now=NOW
+        )
 
     assert caught.value.code is DomainErrorCode.invalid_permission
     assert list(stage.rglob("*")) == []
@@ -110,9 +136,11 @@ def test_parent_traversal_is_not_staged(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
     stage = _stage(tmp_path)
 
+    authority, grant = _bound(workspace)
     with pytest.raises(DomainError) as caught:
         copy_validated_inputs(
-            _grant(),
+            authority,
+            grant.id,
             workspace,
             ["../outside/marker.txt"],
             stage,
@@ -131,8 +159,11 @@ def test_hard_link_is_not_staged(tmp_path: Path) -> None:
     os.link(marker, alias)
     stage = _stage(tmp_path)
 
+    authority, grant = _bound(workspace)
     with pytest.raises(DomainError) as caught:
-        copy_validated_inputs(_grant(), workspace, ["alias.txt"], stage, now=NOW)
+        copy_validated_inputs(
+            authority, grant.id, workspace, ["alias.txt"], stage, now=NOW
+        )
 
     assert caught.value.code is DomainErrorCode.invalid_permission
     _assert_canary_absent(stage)
@@ -146,12 +177,13 @@ def test_symlink_swap_after_validation_does_not_stage_canary(tmp_path: Path) -> 
     note = workspace / "note.txt"
     note.write_bytes(b"inside-scope")
     stage = _stage(tmp_path)
-    planned = validate_inputs(_grant(), workspace, ["note.txt"], now=NOW)
+    authority, grant = _bound(workspace)
+    planned = validate_inputs(authority, grant.id, workspace, ["note.txt"], now=NOW)
     note.unlink()
     note.symlink_to(marker)
 
     with pytest.raises(DomainError) as caught:
-        copy_validated_inputs(_grant(), workspace, planned, stage, now=NOW)
+        copy_validated_inputs(authority, grant.id, workspace, planned, stage, now=NOW)
 
     assert caught.value.code is DomainErrorCode.invalid_permission
     _assert_canary_absent(stage)
@@ -164,8 +196,9 @@ def test_read_grant_cannot_stage(tmp_path: Path) -> None:
     stage = _stage(tmp_path)
     read_only = _grant().model_copy(update={"actions": ["read"]})
 
+    authority, grant = _bound(workspace, read_only)
     with pytest.raises(DomainError) as caught:
-        validate_inputs(read_only, workspace, ["note.txt"], now=NOW)
+        validate_inputs(authority, grant.id, workspace, ["note.txt"], now=NOW)
 
     assert caught.value.code is DomainErrorCode.invalid_permission
     assert list(stage.rglob("*")) == []
@@ -174,12 +207,13 @@ def test_read_grant_cannot_stage(tmp_path: Path) -> None:
 @pytest.mark.parametrize("kind", ["traversal", "absolute", "symlink", "hardlink"])
 def test_archive_member_is_refused(tmp_path: Path, kind: str) -> None:
     marker = _outside(tmp_path)
+    workspace = _workspace(tmp_path)
     stage = _stage(tmp_path)
-    archive = tmp_path / "bundle.tar"
-    _write_archive(archive, [_archive_member(kind)])
+    _write_archive(workspace / "bundle.tar", [_archive_member(kind)])
+    authority, grant = _bound(workspace)
 
     with pytest.raises(DomainError) as caught:
-        stage_archive(_grant(), archive, stage, now=NOW)
+        stage_archive(authority, grant.id, workspace, "bundle.tar", stage, now=NOW)
 
     assert caught.value.code is DomainErrorCode.invalid_permission
     _assert_canary_absent(stage)
@@ -188,13 +222,132 @@ def test_archive_member_is_refused(tmp_path: Path, kind: str) -> None:
     assert marker.read_bytes() == CANARY
 
 
+def test_archive_outside_the_grant_is_not_opened(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    archive = outside / "bundle.tar"
+    _write_archive(archive, [_regular("note.txt", b"inside-scope")])
+    before = archive.stat().st_mtime_ns
+    stage = _stage(tmp_path)
+    authority, grant = _bound(workspace)
+
+    with pytest.raises(DomainError) as caught:
+        stage_archive(
+            authority, grant.id, workspace, "../outside/bundle.tar", stage, now=NOW
+        )
+
+    assert caught.value.code is DomainErrorCode.invalid_permission
+    assert archive.stat().st_mtime_ns == before
+    assert list(stage.rglob("*")) == []
+
+
+def test_other_workspace_root_is_refused(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    (workspace / "note.txt").write_bytes(b"inside-scope")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "note.txt").write_bytes(b"other-workspace")
+    authority, grant = _bound(workspace)
+
+    with pytest.raises(DomainError) as caught:
+        copy_validated_inputs(
+            authority, grant.id, other, ["note.txt"], _stage(tmp_path), now=NOW
+        )
+
+    assert caught.value.code is DomainErrorCode.invalid_permission
+    assert (other / "note.txt").read_bytes() == b"other-workspace"
+
+
+def test_revocation_between_checks_does_not_stage(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    (workspace / "note.txt").write_bytes(b"inside-scope")
+    stage = _stage(tmp_path)
+    grant = _grant()
+
+    class _Revoke:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def current(self, grant_id: str) -> tuple[PermissionGrant, Path]:
+            self.calls += 1
+            if self.calls > 1:
+                return grant.model_copy(update={"revoked_at": NOW}), workspace
+            return grant, workspace
+
+    with pytest.raises(DomainError) as caught:
+        copy_validated_inputs(
+            _Revoke(), grant.id, workspace, ["note.txt"], stage, now=NOW
+        )
+
+    assert caught.value.code is DomainErrorCode.invalid_permission
+    assert not stage.exists()
+
+
+def test_partial_publish_does_not_leave_the_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = _workspace(tmp_path)
+    scratch = _scratch(tmp_path, VALID_OUTPUT)
+    authority, grant = _bound(workspace)
+    real_write = os.write
+
+    def fail_after_byte(fd: int, data: bytes) -> int:
+        real_write(fd, data[:1])
+        raise OSError("injected")
+
+    monkeypatch.setattr(os, "write", fail_after_byte)
+    with pytest.raises(DomainError):
+        commit_output(
+            authority,
+            grant.id,
+            scratch,
+            "out.json",
+            workspace,
+            "result.json",
+            now=NOW,
+        )
+
+    assert not (workspace / "result.json").exists()
+    assert list(workspace.iterdir()) == []
+
+
+def test_scope_name_must_match_the_bound_directory(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    (workspace / "note.txt").write_bytes(b"inside-scope")
+    mismatched = _grant().model_copy(update={"resource_scope": "other"})
+    authority, grant = _bound(workspace, mismatched)
+
+    with pytest.raises(DomainError) as caught:
+        validate_inputs(authority, grant.id, workspace, ["note.txt"], now=NOW)
+
+    assert caught.value.code is DomainErrorCode.invalid_permission
+    assert (workspace / "note.txt").read_bytes() == b"inside-scope"
+
+
+def test_symlink_workspace_root_is_refused(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    (workspace / "note.txt").write_bytes(b"inside-scope")
+    linked = tmp_path / "linked"
+    linked.symlink_to(workspace, target_is_directory=True)
+    authority, grant = _bound(workspace)
+
+    with pytest.raises(DomainError) as caught:
+        validate_inputs(authority, grant.id, linked, ["note.txt"], now=NOW)
+
+    assert caught.value.code is DomainErrorCode.invalid_permission
+    assert (workspace / "note.txt").read_bytes() == b"inside-scope"
+
+
 def test_commit_rejects_payload_over_the_size_override(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
     scratch = _scratch(tmp_path, VALID_OUTPUT)
 
+    authority, grant = _bound(workspace)
     with pytest.raises(DomainError) as caught:
         commit_output(
-            _grant(),
+            authority,
+            grant.id,
             scratch,
             "out.json",
             workspace,
@@ -210,10 +363,12 @@ def test_commit_rejects_payload_over_the_size_override(tmp_path: Path) -> None:
 def test_commit_rejects_non_json_payload(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
     scratch = _scratch(tmp_path, b"not-json")
+    authority, grant = _bound(workspace)
 
     with pytest.raises(DomainError) as caught:
         commit_output(
-            _grant(),
+            authority,
+            grant.id,
             scratch,
             "out.json",
             workspace,
@@ -230,10 +385,12 @@ def test_commit_leaves_existing_file_unchanged(tmp_path: Path) -> None:
     destination = workspace / "result.json"
     destination.write_bytes(ORIGINAL)
     scratch = _scratch(tmp_path, VALID_OUTPUT)
+    authority, grant = _bound(workspace)
 
     with pytest.raises(DomainError) as caught:
         commit_output(
-            _grant(),
+            authority,
+            grant.id,
             scratch,
             "out.json",
             workspace,
@@ -250,10 +407,12 @@ def test_failed_validation_leaves_preexisting_file_unchanged(tmp_path: Path) -> 
     destination = workspace / "result.json"
     destination.write_bytes(ORIGINAL)
     scratch = _scratch(tmp_path, b"not-json")
+    authority, grant = _bound(workspace)
 
     with pytest.raises(DomainError):
         commit_output(
-            _grant(),
+            authority,
+            grant.id,
             scratch,
             "out.json",
             workspace,
@@ -267,9 +426,11 @@ def test_failed_validation_leaves_preexisting_file_unchanged(tmp_path: Path) -> 
 def test_commit_writes_a_new_file_and_removes_scratch(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
     scratch = _scratch(tmp_path, VALID_OUTPUT)
+    authority, grant = _bound(workspace)
 
     commit_output(
-        _grant(),
+        authority,
+        grant.id,
         scratch,
         "out.json",
         workspace,
@@ -279,6 +440,7 @@ def test_commit_writes_a_new_file_and_removes_scratch(tmp_path: Path) -> None:
 
     assert (workspace / "result.json").read_bytes() == VALID_OUTPUT
     assert not scratch.exists()
+    assert (workspace / "result.json").stat().st_nlink == 1
 
 
 def test_revoked_grant_removes_scratch_before_copy(tmp_path: Path) -> None:
@@ -286,11 +448,15 @@ def test_revoked_grant_removes_scratch_before_copy(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
     (workspace / "note.txt").write_bytes(b"inside-scope")
     stage = _stage(tmp_path)
-    planned = validate_inputs(_grant(), workspace, ["note.txt"], now=NOW)
-    revoked = _grant().model_copy(update={"revoked_at": NOW})
+    authority, grant = _bound(workspace)
+    planned = validate_inputs(authority, grant.id, workspace, ["note.txt"], now=NOW)
+    revoked = grant.model_copy(update={"revoked_at": NOW})
+    revoked_authority, revoked_grant = _bound(workspace, revoked)
 
     with pytest.raises(DomainError) as caught:
-        copy_validated_inputs(revoked, workspace, planned, stage, now=NOW)
+        copy_validated_inputs(
+            revoked_authority, revoked_grant.id, workspace, planned, stage, now=NOW
+        )
 
     assert caught.value.code is DomainErrorCode.invalid_permission
     assert not stage.exists()
@@ -305,10 +471,12 @@ def test_revoked_grant_does_not_copy_back(tmp_path: Path) -> None:
     kept.write_bytes(ORIGINAL)
     scratch = _scratch(tmp_path, VALID_OUTPUT)
     revoked = _grant().model_copy(update={"revoked_at": NOW})
+    authority, grant = _bound(workspace, revoked)
 
     with pytest.raises(DomainError) as caught:
         commit_output(
-            revoked,
+            authority,
+            grant.id,
             scratch,
             "out.json",
             workspace,
@@ -329,10 +497,12 @@ def test_expired_grant_does_not_copy_back(tmp_path: Path) -> None:
     kept.write_bytes(ORIGINAL)
     scratch = _scratch(tmp_path, VALID_OUTPUT)
     expired = _grant().model_copy(update={"expires_at": NOW})
+    authority, grant = _bound(workspace, expired)
 
     with pytest.raises(DomainError) as caught:
         commit_output(
-            expired,
+            authority,
+            grant.id,
             scratch,
             "out.json",
             workspace,
@@ -350,9 +520,11 @@ def test_grant_expiring_after_the_clock_can_copy_back(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
     scratch = _scratch(tmp_path, VALID_OUTPUT)
     active = _grant().model_copy(update={"expires_at": NOW + timedelta(seconds=1)})
+    authority, grant = _bound(workspace, active)
 
     commit_output(
-        active,
+        authority,
+        grant.id,
         scratch,
         "out.json",
         workspace,

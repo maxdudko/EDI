@@ -14,10 +14,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from edi.domain.canonical import verify
+from edi.domain.canonical import seal, verify
 from edi.domain.errors import DomainError, DomainErrorCode
 from edi.domain.ids import parse_digest, parse_entity_id, parse_skill_id
-from edi.domain.models import EvaluationReport
+from edi.domain.models import Approval, ApprovalDecision, EvaluationReport
 from edi.domain.transitions import SkillVersionState, transition_skill_version
 
 BUSY_TIMEOUT_MS = 5000
@@ -108,21 +108,6 @@ def add_version(
         raise PersistenceError("version row violates a constraint") from exc
 
 
-def assign_pointer(
-    connection: sqlite3.Connection,
-    skill_id: str,
-    version_id: str,
-) -> None:
-    """Point a skill at a version and commit. A missing version is rejected."""
-    skill_id = parse_skill_id(skill_id)
-    version_id = parse_entity_id(version_id)
-
-    def write() -> None:
-        _assign_pointer(connection, skill_id, version_id)
-
-    _in_transaction(connection, write)
-
-
 def active_version_id(connection: sqlite3.Connection, skill_id: str) -> str | None:
     skill_id = parse_skill_id(skill_id)
     row = connection.execute(
@@ -183,11 +168,17 @@ def activate(
     version_id: str,
     digest: str,
     report: EvaluationReport,
+    approval: Approval,
+    now: datetime,
 ) -> None:
-    """Verify sealed bytes, authorize the pointer change, and commit it."""
+    """Verify sealed bytes, approval, and skill ownership, then commit.
+
+    This spike checks the approval object. It does not store or consume it.
+    """
     skill_id = parse_skill_id(skill_id)
     version_id = parse_entity_id(version_id)
     digest = parse_digest(digest)
+    _require_approval(approval, report, digest, now)
     read_bundle(store, digest)
     current = _version(connection, skill_id, version_id)
     if current[0] != digest:
@@ -350,17 +341,25 @@ def _version(
     return str(row[0]), str(row[1])
 
 
-def _assign_pointer(
-    connection: sqlite3.Connection,
-    skill_id: str,
-    version_id: str,
+def _require_approval(
+    approval: Approval,
+    report: EvaluationReport,
+    digest: str,
+    now: datetime,
 ) -> None:
-    _require_row(
-        connection.execute(
-            "UPDATE skills SET active_version_id = ? WHERE id = ?",
-            (version_id, skill_id),
+    report_digest = seal(report.model_dump(mode="json"))[1]
+    if (
+        approval.decision is not ApprovalDecision.APPROVED
+        or approval.consumed_at is not None
+        or approval.expires_at <= now
+        or approval.candidate_digest != digest
+        or approval.run_id != report.run_id
+        or approval.report_digest != report_digest
+    ):
+        raise DomainError(
+            DomainErrorCode.ineligible_promotion,
+            "approval does not authorize this activation",
         )
-    )
 
 
 def _require_row(cursor: sqlite3.Cursor) -> None:
@@ -400,7 +399,13 @@ def _read_nofollow(path: Path) -> bytes:
 
 
 def _write_exclusive(path: Path, data: bytes) -> None:
-    descriptor = os.open(path, _CREATE_FLAGS, 0o644)
+    """Link a complete temp file into the digest name. A crash leaves no partial digest."""
+    temporary = path.with_name(f".{path.name}.edi-partial")
+    if temporary.is_symlink():
+        raise PersistenceError("bundle write failed")
+    if temporary.is_file():
+        temporary.unlink()
+    descriptor = os.open(temporary, _CREATE_FLAGS, 0o644)
     try:
         view = memoryview(data)
         while view:
@@ -411,6 +416,17 @@ def _write_exclusive(path: Path, data: bytes) -> None:
         os.fsync(descriptor)
     except OSError as exc:
         os.close(descriptor)
-        path.unlink()
+        temporary.unlink(missing_ok=True)
         raise PersistenceError("bundle write failed") from exc
     os.close(descriptor)
+    try:
+        os.link(temporary, path, follow_symlinks=False)
+    except FileExistsError:
+        temporary.unlink(missing_ok=True)
+        raise
+    temporary.unlink()
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
