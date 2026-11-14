@@ -14,7 +14,7 @@ Follow [docs/architecture.md](docs/architecture.md) §3.1 and §5, and [docs/adr
 - Do not run model-generated code with `exec`, an arbitrary host subprocess, or a writable host mount. Execution goes through the sandbox supervisor.
 - Persistence stays behind the repository boundary.
 
-Checks are listed in [CONTRIBUTING.md](CONTRIBUTING.md). After a Python change, run `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy`, and `uv run pytest`. When a change could add a credential, run `uv run detect-secrets scan --exclude-files 'tests/fixtures/secret_scan/dummy_secret\.txt'`.
+Checks are listed in [CONTRIBUTING.md](CONTRIBUTING.md). After a Python change, run `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy`, and `uv run pytest`. When a change could add a credential, run the `detect-secrets` command in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Pytest collects `tests/unit` and `tests/integration` only. Do not put ordinary tests or gold answers in `tests/evaluation_protocol`.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -9,6 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CANARY = Path("tests/fixtures/secret_scan/dummy_secret.txt")
 CANARY_EXCLUDE = r"tests/fixtures/secret_scan/dummy_secret\.txt"
+# Recorded protocol content hashes are SHA-256 digests, not credentials.
+CONTENT_HASH_LINE = r'"content_hash"\s*:\s*"[0-9a-fA-F]{64}"'
 
 IGNORED = (
     "state.sqlite3",
@@ -35,10 +38,10 @@ TRACKED = (
 )
 
 
-def _scan(args: list[str]) -> dict[str, object]:
+def _scan(args: list[str], cwd: Path = ROOT) -> dict[str, object]:
     result = subprocess.run(
         ["detect-secrets", "scan", *args],
-        cwd=ROOT,
+        cwd=cwd,
         check=False,
         capture_output=True,
         text=True,
@@ -57,9 +60,34 @@ def test_dummy_secret_fixture_is_detected() -> None:
 
 
 def test_repository_scan_has_no_findings() -> None:
-    report = _scan(["--exclude-files", CANARY_EXCLUDE])
+    report = _scan(
+        ["--exclude-files", CANARY_EXCLUDE, "--exclude-lines", CONTENT_HASH_LINE]
+    )
     results = report["results"]
     assert results == {}
+
+
+def test_content_hash_line_exclude_does_not_hide_other_hex(tmp_path: Path) -> None:
+    content_hash = hashlib.sha256(b"edi-content-hash-line").hexdigest()
+    token = hashlib.sha256(b"edi-other-hex-line").hexdigest()
+    sample = tmp_path / "sample.json"
+    sample.write_text(
+        f'{{\n  "content_hash": "{content_hash}",\n  "token": "{token}"\n}}\n',
+        encoding="utf-8",
+    )
+    report = _scan(
+        ["--all-files", "--exclude-lines", CONTENT_HASH_LINE, sample.name],
+        cwd=tmp_path,
+    )
+    results = report["results"]
+    assert isinstance(results, dict)
+    findings = results[sample.name]
+    assert isinstance(findings, list)
+    assert len(findings) == 1
+    finding = findings[0]
+    assert isinstance(finding, dict)
+    assert finding["type"] == "Hex High Entropy String"
+    assert finding["line_number"] == 3
 
 
 def test_private_runtime_paths_are_ignored_and_untracked() -> None:
