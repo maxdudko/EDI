@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "case_id": "w1-holdout-malformed-04",
+  "workflow": "w1",
+  "stratum": "malformed",
+  "critical": false,
+  "template_id": "holdout-w1-malformed-04",
+  "source_id": "holdout-w1-malformed-src-04",
+  "input": {
+    "schema_version": 1,
+    "text": "EVT|1800000032000|info|holdout-app|kept\nHOLD-BAD"
+  },
+  "expected": {
+    "schema_version": 1,
+    "events": [
+      {
+        "timestamp": "2027-01-15T08:00:32.000Z",
+        "severity": "info",
+        "source": "holdout-app",
+        "message": "kept"
+      }
+    ],
+    "errors": [
+      {
+        "line": 2,
+        "reason": "malformed_record"
+      }
+    ]
+  }
+}

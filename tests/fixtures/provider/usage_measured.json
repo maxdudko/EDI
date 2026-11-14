@@ -1,0 +1,7 @@
+{
+  "model_id": "simulation-model",
+  "input_tokens": 10,
+  "output_tokens": 4,
+  "status": "measured",
+  "retry_count": 0
+}

@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "skill_id": "structured-log-parser",
+  "files": {
+    "skill.py": "def run(record):\n    return record\n"
+  }
+}

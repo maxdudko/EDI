@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "case_id": "w1-holdout-edge-08",
+  "workflow": "w1",
+  "stratum": "edge",
+  "critical": false,
+  "template_id": "holdout-w1-edge-08",
+  "source_id": "holdout-w1-edge-src-08",
+  "input": {
+    "schema_version": 1,
+    "text": "EVT|1800000018000|info|holdout-app|a\nEVT|1800000019000|info|holdout-app|b\nEVT|1800000020000|error|holdout-app|c"
+  },
+  "expected": {
+    "schema_version": 1,
+    "events": [
+      {
+        "timestamp": "2027-01-15T08:00:18.000Z",
+        "severity": "info",
+        "source": "holdout-app",
+        "message": "a"
+      },
+      {
+        "timestamp": "2027-01-15T08:00:19.000Z",
+        "severity": "info",
+        "source": "holdout-app",
+        "message": "b"
+      },
+      {
+        "timestamp": "2027-01-15T08:00:20.000Z",
+        "severity": "error",
+        "source": "holdout-app",
+        "message": "c"
+      }
+    ],
+    "errors": []
+  }
+}

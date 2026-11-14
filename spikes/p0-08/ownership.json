@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "gold_author": "trusted evaluator",
+  "gold_owner": "trusted evaluator",
+  "generator_authors_gold": false,
+  "candidate_authors_gold": false,
+  "operator_approval_is_separate": true,
+  "image_digest": "",
+  "policy_digest": "",
+  "qualification": "unbound",
+  "host_evidence": "spikes/p0-04/REPORT.md",
+  "binding": "A security result counts only when its image digest and policy digest are present and equal the digest pinned for that run. Empty digests stay unbound."
+}

@@ -4,7 +4,8 @@
 > **Document version:** 1.0.0 · **Date:** 2026-11-10  
 > **Status:** Proposed implementation baseline — ready for milestone planning and issue breakdown; not evidence that any code or evaluation has passed  
 > **Target:** EDI v0.1, a local Linux research prototype of **Verified Reusable Skill Evolution**  
-> **Normative sources:** [spec.md](spec.md) · [gate-0.md](gate-0.md) · [architecture.md](architecture.md) · [eval-plan.md](eval-plan.md) · [vision.md](vision.md) · [ADR index](adr/)
+> **Normative sources:** [spec.md](spec.md) · [gate-0.md](gate-0.md) · [architecture.md](architecture.md) · [eval-plan.md](eval-plan.md) · [vision.md](vision.md) · [ADR index](adr/)  
+> **Detailed tasks:** [tasks.md](tasks/index.md) — [Phase 0](tasks/phase-0.md) · [Phase 1](tasks/phase-1.md) · [Phase 2](tasks/phase-2.md) · [Phase 3](tasks/phase-3.md) · [Phase 4](tasks/phase-4.md)
 
 ## 1. Purpose and Delivery Contract
 
@@ -41,10 +42,10 @@ Spec Phase 0 accepted (docs/gate-0.md)
     Plan Phase 0: Foundation + security/model/fixture feasibility
              |                         \
     Phase 1: Trusted Task Runtime       |  Protected benchmark/oracle preparation
-             |                         |
+             |                          |
     Phase 2: Persistence, Skills, Memory, Sandbox Runner,
              |  Independent Evaluator + Approval foundations
-             +-------------------------+
+             +--------------------------+
                          |
              EVALUATION READINESS GATE
               (fail closed until READY)
@@ -72,6 +73,8 @@ Spec Phase 0 accepted (docs/gate-0.md)
 ## 3. Plan Phase 0 — Foundation, Contracts and Feasibility
 
 **Objective:** establish a reproducible development environment and demonstrate that the security, evaluation and provider assumptions are feasible **before** the main agent/evolution work. This is engineering work after Spec Phase 0. It does not reopen G0-01…G0-08.
+
+**Tasks:** [Phase 0 — Foundation, Contracts & Feasibility](tasks/phase-0.md)
 
 ### Work packages
 
@@ -102,6 +105,8 @@ Spec Phase 0 accepted (docs/gate-0.md)
 ## 4. Phase 1 — Trusted EDI Task Runtime
 
 **Objective:** a user can run a bounded, auditable, permissioned structured-data task through the CLI, without candidate generation.
+
+**Tasks:** [Phase 1 — Trusted EDI Task Runtime](tasks/phase-1.md)
 
 ### Work packages
 
@@ -139,6 +144,8 @@ edi task cancel <task-id>
 ## 5. Phase 2 — Persistent Skills, Memory and Evaluation Foundations
 
 **Objective:** a manually authored or prepackaged Python skill is discoverable, versioned, executed in isolation and reused across sessions; trusted evaluation and promotion infrastructure can validate it **without** LLM-driven candidate creation.
+
+**Tasks:** [Phase 2 — Persistent Skills, Memory & Evaluation](tasks/phase-2.md)
 
 ### Work packages
 
@@ -183,6 +190,8 @@ If any required gate is unverifiable, readiness remains **`NOT_READY`**; no cand
 ## 6. Phase 3 — Verified Skill Evolution Engine
 
 **Objective:** execute an evidence-based, user-authorized capability improvement cycle without giving the generator control over tests, policies or installation.
+
+**Tasks:** [Phase 3 — Verified Skill Evolution Engine](tasks/phase-3.md)
 
 ### Work packages
 
@@ -229,6 +238,8 @@ Evaluation outcomes follow the priority rules of `eval-plan.md` §6.1. An infras
 ## 7. Phase 4 — Reliability, Validation & MVP Release
 
 **Objective:** validate the complete MVP acceptance matrix, demonstrate recovery and safety under faults, and obtain initial external feedback without overclaiming research results.
+
+**Tasks:** [Phase 4 — Reliability, Validation & MVP Release](tasks/phase-4.md)
 
 ### Work packages
 
@@ -298,15 +309,15 @@ The following caps are **not estimates to be exceeded**; they are the reference 
 
 ## 10. Proposed Task Backlog and Milestone Artifacts
 
-Create project milestones **M0…M4** mapped one-to-one to phases, and create issue tickets from the `P*-*` work items above. For each issue, attach: owner, goal, dependencies, acceptance test, artifact/output, security impact, and estimated complexity after a development spike.
+Create project milestones **M0…M4** mapped one-to-one to phases, and create issue tickets from the `P*-*` work items above. For each issue, attach: owner, goal, dependencies, acceptance test, artifact/output, security impact, and estimated complexity after a development spike. The proposed issue breakdown for each phase is in [tasks.md](tasks/index.md): [Phase 0](tasks/phase-0.md), [Phase 1](tasks/phase-1.md), [Phase 2](tasks/phase-2.md), [Phase 3](tasks/phase-3.md), [Phase 4](tasks/phase-4.md).
 
 | Milestone | Primary artifacts produced | Must not be deferred |
 |---|---|---|
-| **M0 Foundation** | Repo skeleton, schemas, sandbox qualification notes, provider selection, dataset plan, frozen evaluation protocol design | Sandbox threat review, gold fixture independence |
-| **M1 Runtime** | CLI, bounded task executor, Model Gateway, Linux workspace adapter, task/audit store | Permission enforcement, external stop/budget |
-| **M2 Skills & Eval** | Skill manifest/registry, isolated executor, memory, protected fixture runner, evaluator, approval/promotion/rollback | **Evaluation Readiness `READY`** before official candidate |
-| **M3 Self-Improvement** | Gap detector, experiment workflow, sealed candidate, official report, approval, VRCG evidence | Exact digest/authorization binding, official holdout isolation |
-| **M4 MVP Release** | W1–W3 demos, adversarial suite, recovery tests, installation docs, release evidence, user-feedback notes | All mandatory acceptance checks and transparent limitations |
+| **[M0 Foundation](#3-plan-phase-0--foundation-contracts-and-feasibility)** · [tasks](tasks/phase-0.md) | Repo skeleton, schemas, sandbox qualification notes, provider selection, dataset plan, frozen evaluation protocol design | Sandbox threat review, gold fixture independence |
+| **[M1 Runtime](#4-phase-1--trusted-edi-task-runtime)** · [tasks](tasks/phase-1.md) | CLI, bounded task executor, Model Gateway, Linux workspace adapter, task/audit store | Permission enforcement, external stop/budget |
+| **[M2 Skills & Eval](#5-phase-2--persistent-skills-memory-and-evaluation-foundations)** · [tasks](tasks/phase-2.md) | Skill manifest/registry, isolated executor, memory, protected fixture runner, evaluator, approval/promotion/rollback | **Evaluation Readiness `READY`** before official candidate |
+| **[M3 Self-Improvement](#6-phase-3--verified-skill-evolution-engine)** · [tasks](tasks/phase-3.md) | Gap detector, experiment workflow, sealed candidate, official report, approval, VRCG evidence | Exact digest/authorization binding, official holdout isolation |
+| **[M4 MVP Release](#7-phase-4--reliability-validation--mvp-release)** · [tasks](tasks/phase-4.md) | W1–W3 demos, adversarial suite, recovery tests, installation docs, release evidence, user-feedback notes | All mandatory acceptance checks and transparent limitations |
 
 ### 10.1 Recommended first vertical implementation slice
 

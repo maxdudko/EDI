@@ -1,0 +1,13 @@
+---
+description: Constraints when editing EDI specifications, ADRs, and the implementation plan
+globs: docs/**/*.md
+alwaysApply: false
+---
+
+# EDI document edits
+
+Files under [docs/tasks/](docs/tasks/) propose work. [docs/gate-0.md](docs/gate-0.md), [docs/spec.md](docs/spec.md), [docs/architecture.md](docs/architecture.md), the ADRs, [docs/eval-plan.md](docs/eval-plan.md), and [docs/plan.md](docs/plan.md) stay authoritative.
+
+Do not change a numerical gate, fixture rule, budget cap, or case label inside `edi-skill-eval/v1`. Record that change as a new protocol version and get an explicit user decision first.
+
+Do not mark a spike, sandbox qualification, provider choice, or evaluation as passed by editing prose. Plan Phase 0 evidence is still outstanding.

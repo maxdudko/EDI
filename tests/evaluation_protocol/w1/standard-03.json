@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "case_id": "w1-holdout-standard-03",
+  "workflow": "w1",
+  "stratum": "standard",
+  "critical": false,
+  "template_id": "holdout-w1-standard-03",
+  "source_id": "holdout-w1-standard-src-03",
+  "input": {
+    "schema_version": 1,
+    "text": "EVT|1800000000002|warning|holdout-app|holdout-slow"
+  },
+  "expected": {
+    "schema_version": 1,
+    "events": [
+      {
+        "timestamp": "2027-01-15T08:00:00.002Z",
+        "severity": "warning",
+        "source": "holdout-app",
+        "message": "holdout-slow"
+      }
+    ],
+    "errors": []
+  }
+}

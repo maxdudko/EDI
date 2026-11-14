@@ -1,0 +1,21 @@
+---
+description: EDI Python module boundaries when editing the package, tests, or migrations
+globs: src/**/*.py,tests/**/*.py,migrations/**/*,pyproject.toml
+alwaysApply: false
+---
+
+# EDI Python boundaries
+
+Follow [docs/architecture.md](docs/architecture.md) §3.1 and §5, and [docs/adr/0001-architecture-and-orchestration.md](docs/adr/0001-architecture-and-orchestration.md).
+
+- CLI handlers call application services. They do not own transitions, grants, or promotion.
+- Domain types do not import SQLite or build shell commands.
+- Contracts are versioned Pydantic models. Reject unknown privileged operations.
+- Do not run model-generated code with `exec`, an arbitrary host subprocess, or a writable host mount. Execution goes through the sandbox supervisor.
+- Persistence stays behind the repository boundary.
+
+Checks are listed in [CONTRIBUTING.md](CONTRIBUTING.md). After a Python change, run `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy`, and `uv run pytest`. When a change could add a credential, run the `detect-secrets` command in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Pytest collects `tests/unit` and `tests/integration` only. Do not put ordinary tests or gold answers in `tests/evaluation_protocol`.
+
+Do not add Black, flake8, pyright, or another test runner. Runtime dependencies stay empty until the active task requires one. Pydantic is the contract library for P0-03, not a dependency to add before that task. The dev interpreter pin is 3.14 in `.python-version`. mypy's language version stays 3.12, as set in `pyproject.toml`.

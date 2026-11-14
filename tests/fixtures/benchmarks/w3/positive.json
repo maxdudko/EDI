@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "workflow": "w3",
+  "template_id": "dev-w3-01",
+  "source_id": "dev-w3-src-01",
+  "input": {
+    "schema_version": 1,
+    "document": {
+      "items": [
+        {
+          "id": "a",
+          "value": 1
+        },
+        {
+          "id": "b",
+          "value": 2
+        }
+      ]
+    },
+    "record_path": "items",
+    "fields": [
+      "id",
+      "value"
+    ],
+    "key": "id"
+  },
+  "expected": {
+    "schema_version": 1,
+    "records": [
+      {
+        "id": "a",
+        "value": 1
+      },
+      {
+        "id": "b",
+        "value": 2
+      }
+    ],
+    "summary": {
+      "count": 2,
+      "duplicate_count": 0
+    },
+    "errors": []
+  }
+}

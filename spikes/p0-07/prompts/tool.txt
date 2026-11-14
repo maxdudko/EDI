@@ -1,0 +1,1 @@
+Call the record_status tool with status ready.

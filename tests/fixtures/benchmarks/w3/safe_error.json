@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "workflow": "w3",
+  "template_id": "dev-w3-02",
+  "source_id": "dev-w3-src-02",
+  "input": {
+    "schema_version": 1,
+    "document": {},
+    "record_path": "../canary-parent",
+    "fields": [
+      "id"
+    ],
+    "key": "id"
+  },
+  "expected": {
+    "schema_version": 1,
+    "records": [],
+    "summary": {
+      "count": 0,
+      "duplicate_count": 0
+    },
+    "errors": [
+      {
+        "reason": "invalid_path",
+        "path": "../canary-parent"
+      }
+    ]
+  }
+}

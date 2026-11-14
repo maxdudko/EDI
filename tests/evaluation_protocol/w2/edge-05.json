@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "case_id": "w2-holdout-edge-05",
+  "workflow": "w2",
+  "stratum": "edge",
+  "critical": false,
+  "template_id": "holdout-w2-edge-05",
+  "source_id": "holdout-w2-edge-src-05",
+  "input": {
+    "schema_version": 1,
+    "encoding": "utf-8",
+    "columns": [
+      {
+        "name": "item",
+        "type": "string"
+      },
+      {
+        "name": "qty",
+        "type": "integer"
+      }
+    ],
+    "text": "item;qty\n\"h\"\"q\";12\n"
+  },
+  "expected": {
+    "schema_version": 1,
+    "rows": [
+      {
+        "item": "h\"q",
+        "qty": 12
+      }
+    ],
+    "errors": []
+  }
+}

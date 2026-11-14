@@ -36,18 +36,18 @@ The architecture is a **Python modular monolith with a CLI**, SQLite persistence
                                     |
                         CLI / explicit approvals
                                     |
-            +--------------- TRUSTED EDI HOST ---------------+
-            |                                                |
-            |  Application Services / Bounded Agent Runtime  |
-            |        |                       |               |
-            |        +-> Model Gateway ------+---> LLM API   |-- outbound,
-            |        |                         (BYOK)        |   controlled
-            |        +-> Memory & Task Store                   |
+            +--------------- TRUSTED EDI HOST ----------------+
+            |                                                 |
+            |  Application Services / Bounded Agent Runtime   |
+            |        |                       |                |
+            |        +-> Model Gateway ------+---> LLM API    |-- outbound,
+            |        |                         (BYOK)         |   controlled
+            |        +-> Memory & Task Store                  |
             |        +-> Skill Registry                       |
             |        +-> Linux Workspace Adapter              |
             |        +-> Evolution Coordinator                |
-            |              |                                 |
-            |  +-----------v--- PROTECTED CONTROL PLANE ---+ |
+            |              |                                  |
+            |  +-----------v--- PROTECTED CONTROL PLANE ----+ |
             |  | Policy / Permissions / Approval            | |
             |  | Evaluation Protocol + Scoring              | |
             |  | Audit / Artifact Verification              | |

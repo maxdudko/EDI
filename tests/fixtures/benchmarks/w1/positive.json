@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "workflow": "w1",
+  "template_id": "dev-w1-01",
+  "source_id": "dev-w1-src-01",
+  "input": {
+    "schema_version": 1,
+    "text": "EVT|1731456000000|info|dev-app|ready"
+  },
+  "expected": {
+    "schema_version": 1,
+    "events": [
+      {
+        "timestamp": "2024-11-13T00:00:00.000Z",
+        "severity": "info",
+        "source": "dev-app",
+        "message": "ready"
+      }
+    ],
+    "errors": []
+  }
+}

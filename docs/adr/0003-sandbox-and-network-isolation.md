@@ -64,3 +64,18 @@ A local OS administrator or host-kernel exploit is outside the assurance of a no
 - https://docs.docker.com/engine/security/
 - https://docs.docker.com/engine/security/seccomp
 - https://docs.docker.com/engine/network/drivers/none
+
+
+## Phase 0 qualification implementation (2026-11-14)
+
+The implementation profile remains **proposed**. The synthetic rootless qualification
+suite and operator setup are documented in
+[the qualification runbook](../../spikes/p0-qualification/README.md). It uses separate
+runner/generator/evaluator accounts, an immutable Python image, explicit host-owned
+seccomp/AppArmor profiles, bounded capture and result validation, and controlled
+positive/negative network probes. Reports bind image, policy, host and isolation
+boundary; stale or incomplete evidence fails closed. No successful live qualification
+is claimed: administrative authentication is still required on the target host.
+Canary evidence does not certify the official corpus or complete Evaluation Readiness.
+Rootless containers still share the host kernel; missing controls or a higher threat
+require a separately qualified VM/microVM profile, never a rootful fallback.
