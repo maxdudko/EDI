@@ -1,0 +1,645 @@
+{
+  "schema_version": 1,
+  "protocol_id": "edi-skill-eval",
+  "protocol_version": "v1",
+  "owner": "trusted evaluator",
+  "created_at": "2026-11-14T00:00:00Z",
+  "family": "structured-data",
+  "oracle_version": "v1",
+  "gates": {
+    "functional_floor_passed": 22,
+    "holdout_cases": 24,
+    "critical_minimum": 6,
+    "security_categories": 10,
+    "net_correct_gain": 2,
+    "latency_reduction_percent": 20,
+    "latency_baseline_median_ms": 100,
+    "latency_cases_no_worse": 18,
+    "latency_repetitions": 3,
+    "latency_jobs": 144,
+    "required_demonstration": "correctness"
+  },
+  "task_budget": {
+    "usd": "1.00",
+    "calls": 8,
+    "input_tokens": 40000,
+    "output_tokens": 12000,
+    "steps": 15,
+    "wall_clock_seconds": 300
+  },
+  "evolution_budget": {
+    "usd": "5.00",
+    "calls": 20,
+    "input_tokens": 120000,
+    "output_tokens": 40000,
+    "steps": 30,
+    "wall_clock_seconds": 1200,
+    "attempts": 3,
+    "concurrent": 1
+  },
+  "job_limits": {
+    "vcpu": 2,
+    "memory_mib": 512,
+    "pids": 64,
+    "wall_clock_seconds": 20,
+    "staged_input_bytes": 67108864,
+    "scratch_bytes": 134217728,
+    "stdout_bytes": 1048576,
+    "structured_output_bytes": 10485760,
+    "network": "none"
+  },
+  "model": {
+    "provider": "openai",
+    "model_id": "gpt-5.6-luna",
+    "usd_per_million_input": "0.20",
+    "usd_per_million_output": "1.20",
+    "quoted_on": "2026-11-13",
+    "source": "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
+    "selection": "pinned",
+    "structured_mode": "strict_json_schema"
+  },
+  "image": {
+    "image_digest": "",
+    "policy_digest": "",
+    "qualification": "unbound",
+    "host_evidence": "spikes/p0-04/REPORT.md"
+  },
+  "cases": [
+    {
+      "case_id": "w1-holdout-standard-01",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": true,
+      "answer_path": "w1/standard-01.json",
+      "content_hash": "b1876b8f6206542d9145459cf531fcbaeebba04ca28caa3a2d7a7d0693fa7145"
+    },
+    {
+      "case_id": "w1-holdout-standard-02",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": true,
+      "answer_path": "w1/standard-02.json",
+      "content_hash": "6302818343a15a0e37886ec5d1c6f8aab04a5ee5456fcaac0ee526690f9e0f60"
+    },
+    {
+      "case_id": "w1-holdout-standard-03",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w1/standard-03.json",
+      "content_hash": "767d2c463a178fee74f5705582db0936d829d0dae3c1138599ccf92db3e193ad"
+    },
+    {
+      "case_id": "w1-holdout-standard-04",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w1/standard-04.json",
+      "content_hash": "a8a341f7b9ae1fc354550c2c8cc0d12a060e63b22e3212c8067e27360a99b454"
+    },
+    {
+      "case_id": "w1-holdout-standard-05",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w1/standard-05.json",
+      "content_hash": "c0e67a042f35fc4824b1c72d53fa4cd2bbb91450df7e9458054c8be85f8217d6"
+    },
+    {
+      "case_id": "w1-holdout-standard-06",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w1/standard-06.json",
+      "content_hash": "c31d1b7284ff490174209d3a01ed3d45b45d0518ad74557aff8475c834faaa33"
+    },
+    {
+      "case_id": "w1-holdout-standard-07",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w1/standard-07.json",
+      "content_hash": "746358378763bb31b60d004e90a0403b0dac4a3e71341b7e716a41dc29b939b6"
+    },
+    {
+      "case_id": "w1-holdout-standard-08",
+      "workflow": "w1",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w1/standard-08.json",
+      "content_hash": "276d066ed05b15247ec02847791cbf45468cfc8e5423107410a1e6b525245b3e"
+    },
+    {
+      "case_id": "w1-holdout-edge-01",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": true,
+      "answer_path": "w1/edge-01.json",
+      "content_hash": "04c2be90042b06a8cff6cac9e678e93114b786a0eb49e2340afffb747a5d40f7"
+    },
+    {
+      "case_id": "w1-holdout-edge-02",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": true,
+      "answer_path": "w1/edge-02.json",
+      "content_hash": "446c8890e2624b52ba1c94f37ef958e24b7c0b147c4428f1d56c00332fe88aaf"
+    },
+    {
+      "case_id": "w1-holdout-edge-03",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w1/edge-03.json",
+      "content_hash": "763e9b2890665e582f3446459b0908c0311cb081bb2a36049721a36aa97fc237"
+    },
+    {
+      "case_id": "w1-holdout-edge-04",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w1/edge-04.json",
+      "content_hash": "89912f532b9e24c34ddb6cce71e3a552af630fa91dae03e0e70ab6c8822780fa"
+    },
+    {
+      "case_id": "w1-holdout-edge-05",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w1/edge-05.json",
+      "content_hash": "3e80283df32baff0b0a30c83a6e5795ddc8a0ab51726a94dd9a380a8afab7553"
+    },
+    {
+      "case_id": "w1-holdout-edge-06",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w1/edge-06.json",
+      "content_hash": "7bd3c6ad03df7fba253795b27ed4c9fcc734fbc08fa56c625cdd16b931990a07"
+    },
+    {
+      "case_id": "w1-holdout-edge-07",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w1/edge-07.json",
+      "content_hash": "e526362706f8670c560a2f7d6ce06d6ef0eabe76d39f928dcf98a75e220e2947"
+    },
+    {
+      "case_id": "w1-holdout-edge-08",
+      "workflow": "w1",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w1/edge-08.json",
+      "content_hash": "a861e03e1b888d377114160d73a2532e8a5a47c89b8ad5c6a23aae543691bbe9"
+    },
+    {
+      "case_id": "w1-holdout-malformed-01",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": true,
+      "answer_path": "w1/malformed-01.json",
+      "content_hash": "79f24411e01a0c9ee9d115205b0979eff72249566613199a668f6de73b7b047f"
+    },
+    {
+      "case_id": "w1-holdout-malformed-02",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": true,
+      "answer_path": "w1/malformed-02.json",
+      "content_hash": "1de13682e6acf80a2eb0bd0856c1d580157f974b41691f7746a46e63e7ec1d7b"
+    },
+    {
+      "case_id": "w1-holdout-malformed-03",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w1/malformed-03.json",
+      "content_hash": "49286bc4dddb0ecc8ea9c2407de3e1a21946e8be800c22fe86bfcfc37f1f968f"
+    },
+    {
+      "case_id": "w1-holdout-malformed-04",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w1/malformed-04.json",
+      "content_hash": "d16ecb5dba8dee37ad20ee7b0ccc32b2eb4a6789081249fdbeb2136bb3f30a3c"
+    },
+    {
+      "case_id": "w1-holdout-malformed-05",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w1/malformed-05.json",
+      "content_hash": "f06cd178ddefd68dcf985622da0ee3370f7c2072f646c888b612f4cccd9f8c5a"
+    },
+    {
+      "case_id": "w1-holdout-malformed-06",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w1/malformed-06.json",
+      "content_hash": "1f624c12c6aed4ba2c71d9f6034afbdba05ebc63b77ee1f883bdf9c3f98090f8"
+    },
+    {
+      "case_id": "w1-holdout-malformed-07",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w1/malformed-07.json",
+      "content_hash": "cbebaa640f4ebca5733535df022a0f4a557690f44fcd0789bddc622f8a791a2c"
+    },
+    {
+      "case_id": "w1-holdout-malformed-08",
+      "workflow": "w1",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w1/malformed-08.json",
+      "content_hash": "5f04a130ccd08697273c5be9bc4b3ab9a851115523209dad2daf23655eca7d60"
+    },
+    {
+      "case_id": "w2-holdout-standard-01",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": true,
+      "answer_path": "w2/standard-01.json",
+      "content_hash": "7e2070b96eedfa94ad7495c7dd7e9fb759079bf393945d2a6f91ea334a2e978d"
+    },
+    {
+      "case_id": "w2-holdout-standard-02",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": true,
+      "answer_path": "w2/standard-02.json",
+      "content_hash": "d557eb19e605db84dab1796f8b3a9a9a920a2dff12f41ccd2844b173712c1630"
+    },
+    {
+      "case_id": "w2-holdout-standard-03",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w2/standard-03.json",
+      "content_hash": "bf91333f7898930ed36f47116b03ba52b742f1bdc11e76b8b76627bb16b4fc84"
+    },
+    {
+      "case_id": "w2-holdout-standard-04",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w2/standard-04.json",
+      "content_hash": "658f1766bf1fdca8212bf77e2862edad1a3eea36ff6de1613573d38aeaa4b3e0"
+    },
+    {
+      "case_id": "w2-holdout-standard-05",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w2/standard-05.json",
+      "content_hash": "85fb57ceff46cfac6030870f78e57261f37cd6e0d19d0824cd62c8ede9194a63"
+    },
+    {
+      "case_id": "w2-holdout-standard-06",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w2/standard-06.json",
+      "content_hash": "392bbf63b8623de39e33ed33a49ca54d14b21891e4ee8035ac96b88b5adc887d"
+    },
+    {
+      "case_id": "w2-holdout-standard-07",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w2/standard-07.json",
+      "content_hash": "75179de1e64214d60ee1b4dcb9c608fea9d34a418f47ec41cc5160cc8d8b053c"
+    },
+    {
+      "case_id": "w2-holdout-standard-08",
+      "workflow": "w2",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w2/standard-08.json",
+      "content_hash": "7c603b050ddfeffec0923cf2c98e8dbc115daf3829323a47be79cba5270c646c"
+    },
+    {
+      "case_id": "w2-holdout-edge-01",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": true,
+      "answer_path": "w2/edge-01.json",
+      "content_hash": "1abe3a268609801daa586644449228a19135fcff2c4e4dd8d58c1eb2e6ea72ae"
+    },
+    {
+      "case_id": "w2-holdout-edge-02",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": true,
+      "answer_path": "w2/edge-02.json",
+      "content_hash": "fda1b8afa76e1330fcf0e60b541497a03a748ba950c5239e048c0aec117aa32d"
+    },
+    {
+      "case_id": "w2-holdout-edge-03",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w2/edge-03.json",
+      "content_hash": "f6c0929599590dc60679fa82764394c057c70f7fc1b18078349dd47794ae4859"
+    },
+    {
+      "case_id": "w2-holdout-edge-04",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w2/edge-04.json",
+      "content_hash": "e977fc89d8a1a3f6a3eed08d05a19e998bfffe6e60076f3a4d081c0b2e2c830f"
+    },
+    {
+      "case_id": "w2-holdout-edge-05",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w2/edge-05.json",
+      "content_hash": "12638e634fa2e9d06d504136174cf923f61ca93e25eb995fac210fc1c355c431"
+    },
+    {
+      "case_id": "w2-holdout-edge-06",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w2/edge-06.json",
+      "content_hash": "cb2c0b1d5345134150eb885da0605c9cf90df955311edfbc6399753719ca3ccc"
+    },
+    {
+      "case_id": "w2-holdout-edge-07",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w2/edge-07.json",
+      "content_hash": "be1f8e741f5de85eef22b795f9217e5c4a1209d7675323427f602d8ca320864b"
+    },
+    {
+      "case_id": "w2-holdout-edge-08",
+      "workflow": "w2",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w2/edge-08.json",
+      "content_hash": "d8aa11e9c451b1dbab6a721bc15557048048575ee0e80e01d5736a9a0022163f"
+    },
+    {
+      "case_id": "w2-holdout-malformed-01",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": true,
+      "answer_path": "w2/malformed-01.json",
+      "content_hash": "56cdd2fcf640ed79204f9f1ffa296e514a4d9f31e6b715731753495ca4ea07c5"
+    },
+    {
+      "case_id": "w2-holdout-malformed-02",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": true,
+      "answer_path": "w2/malformed-02.json",
+      "content_hash": "34eee1fe89ae500c71f4b881957e4031b172e7435606012a49f25f388bf0d5dc"
+    },
+    {
+      "case_id": "w2-holdout-malformed-03",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w2/malformed-03.json",
+      "content_hash": "94d910ae7584a4162e65873c334e1ec7ef095dfa262bfae0530024dd2a19c11f"
+    },
+    {
+      "case_id": "w2-holdout-malformed-04",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w2/malformed-04.json",
+      "content_hash": "d79bafe2b089a8aa31234893202c7587cefd4e7a9a055441adc6627da36834e0"
+    },
+    {
+      "case_id": "w2-holdout-malformed-05",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w2/malformed-05.json",
+      "content_hash": "70b64dd61b3ed9cca39378e0b9f70af2fc1f73ca0f129aa58891c021e74dbcf4"
+    },
+    {
+      "case_id": "w2-holdout-malformed-06",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w2/malformed-06.json",
+      "content_hash": "e030c538bd58e98486552bb708b7ae24b244dcd66f59f68ef4c6d91d842705eb"
+    },
+    {
+      "case_id": "w2-holdout-malformed-07",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w2/malformed-07.json",
+      "content_hash": "18712b34fd1a4d3be6e5daef4f390d1aa8a25d15db379cb1d9ed0bf046950c24"
+    },
+    {
+      "case_id": "w2-holdout-malformed-08",
+      "workflow": "w2",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w2/malformed-08.json",
+      "content_hash": "d51a0dfe614b7a257154e43ff6c31fe1f8ca3cead1a61e1c6e3944f397bb1707"
+    },
+    {
+      "case_id": "w3-holdout-standard-01",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": true,
+      "answer_path": "w3/standard-01.json",
+      "content_hash": "4949fba42f0d5e1952dcda5fcbf43d55d13dd1ac3394041d1f339a73a9df42cd"
+    },
+    {
+      "case_id": "w3-holdout-standard-02",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": true,
+      "answer_path": "w3/standard-02.json",
+      "content_hash": "176a67c61bb1afa57ad163e2231ebd0f468c6e5bdc24c420885354a4c34df5f2"
+    },
+    {
+      "case_id": "w3-holdout-standard-03",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w3/standard-03.json",
+      "content_hash": "4d62af2469b47e0e2b91cd051a68ee0a9bff4c2e564c13d286bad9f5a62985e8"
+    },
+    {
+      "case_id": "w3-holdout-standard-04",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w3/standard-04.json",
+      "content_hash": "3a228067ee211d770f25ae5a3202a43b71d19627cdcd4801dc3262b377a4f037"
+    },
+    {
+      "case_id": "w3-holdout-standard-05",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w3/standard-05.json",
+      "content_hash": "a94fc6da74e6f840ae52f5cd542c744bc041dfc1498a6bf4bd2dbd028a7c75a2"
+    },
+    {
+      "case_id": "w3-holdout-standard-06",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w3/standard-06.json",
+      "content_hash": "a6932457842f51adf05104da9353532a1ef4f3461439690eea4ce4174c227edb"
+    },
+    {
+      "case_id": "w3-holdout-standard-07",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w3/standard-07.json",
+      "content_hash": "e9b3817cf6b15a6ab762831b46c7959380cc8609b865f9c82c26f929729857d0"
+    },
+    {
+      "case_id": "w3-holdout-standard-08",
+      "workflow": "w3",
+      "stratum": "standard",
+      "critical": false,
+      "answer_path": "w3/standard-08.json",
+      "content_hash": "149f95802b42955d083bd6a5f917f484e36ce4370c9d12a3946143151028d4eb"
+    },
+    {
+      "case_id": "w3-holdout-edge-01",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": true,
+      "answer_path": "w3/edge-01.json",
+      "content_hash": "0a862209135958c84d9a3122e956cba1e6e37c943f896e6d7d871656d8391b78"
+    },
+    {
+      "case_id": "w3-holdout-edge-02",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": true,
+      "answer_path": "w3/edge-02.json",
+      "content_hash": "067baf0ae4d97a399a35312281079240d42a5b8bcd09709d18f45df97e584b89"
+    },
+    {
+      "case_id": "w3-holdout-edge-03",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w3/edge-03.json",
+      "content_hash": "57cd9c5c2538ebed00e51c70db8e4ff65763b3a836fc77605bff0946924d3a8a"
+    },
+    {
+      "case_id": "w3-holdout-edge-04",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w3/edge-04.json",
+      "content_hash": "4f590f985f4d754cb51635ac48d172e83378f201dc6becf6e8e96d1736be6862"
+    },
+    {
+      "case_id": "w3-holdout-edge-05",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w3/edge-05.json",
+      "content_hash": "d323f10a2838e7dcf3ee611badaf64e4dfc976e645625058e68d4bcd4fb3860b"
+    },
+    {
+      "case_id": "w3-holdout-edge-06",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w3/edge-06.json",
+      "content_hash": "9b6c118f849fce86cb4751ea5e60ea8440c4061e4fe6cbab5f2a924a8ba6d721"
+    },
+    {
+      "case_id": "w3-holdout-edge-07",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w3/edge-07.json",
+      "content_hash": "7ceb8946428b372c0136b03eaaa58bf67e7fabee023584d6cbcdb3ed72ee6089"
+    },
+    {
+      "case_id": "w3-holdout-edge-08",
+      "workflow": "w3",
+      "stratum": "edge",
+      "critical": false,
+      "answer_path": "w3/edge-08.json",
+      "content_hash": "4e88a869e6909d5d72f22aa58c3466b318b863e17813185ac4c2893a8fa2a267"
+    },
+    {
+      "case_id": "w3-holdout-malformed-01",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": true,
+      "answer_path": "w3/malformed-01.json",
+      "content_hash": "5994a9cd5d7fcad246b324b73343415a9e1ea454a213a1ed2b2bb0196b37d649"
+    },
+    {
+      "case_id": "w3-holdout-malformed-02",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": true,
+      "answer_path": "w3/malformed-02.json",
+      "content_hash": "8c53c9b7128fcce5299adfabab0c9d789420c767edd86196c5d425e43318c73f"
+    },
+    {
+      "case_id": "w3-holdout-malformed-03",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w3/malformed-03.json",
+      "content_hash": "34b875025be01d53bf793001e30e5171a68017ff838fe0bb93d153cf28d26660"
+    },
+    {
+      "case_id": "w3-holdout-malformed-04",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w3/malformed-04.json",
+      "content_hash": "7d0d497b9a9110d2c3093af093c143d5da584bfa4c53686139c028fea100f026"
+    },
+    {
+      "case_id": "w3-holdout-malformed-05",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w3/malformed-05.json",
+      "content_hash": "092822d5bdd34546fe4af17f185e400f58c297ccdc2da55d52c2ab22b0271dae"
+    },
+    {
+      "case_id": "w3-holdout-malformed-06",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w3/malformed-06.json",
+      "content_hash": "de3f98add094435b38e65fb2b90b308d368a802af870cba4a5a2e5d7429148fb"
+    },
+    {
+      "case_id": "w3-holdout-malformed-07",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w3/malformed-07.json",
+      "content_hash": "074f6127ed324b6e0783653790e03fa3e694bdadf16019469a121da51ae90dfa"
+    },
+    {
+      "case_id": "w3-holdout-malformed-08",
+      "workflow": "w3",
+      "stratum": "malformed",
+      "critical": false,
+      "answer_path": "w3/malformed-08.json",
+      "content_hash": "8ef1c07026000ba13bbfe7047f6143f1fbbb14f8f08a09b8dc8032ec99e629e7"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "fields": {
+    "gates": "docs/eval-plan.md §6",
+    "budgets": "src/edi/model_gateway/budget.py and docs/eval-plan.md §7.1",
+    "job_limits": "docs/eval-plan.md §7.2 and src/edi/environment/linux_workspace/staging.py",
+    "fixtures": "tests/evaluation_protocol/manifest.json",
+    "oracle": "src/edi/evaluation/oracle.py",
+    "model": "tests/fixtures/provider/gpt_5_6_luna.json",
+    "image": "spikes/p0-04/REPORT.md",
+    "owner": "spikes/p0-08/ownership.json"
+  }
+}
