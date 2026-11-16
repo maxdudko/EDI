@@ -20,6 +20,7 @@ from edi.persistence.sqlite.store import (
     active_version_id,
     add_skill,
     add_version,
+    applied_migrations,
     apply_migrations,
     backup,
     open_connection,
@@ -54,9 +55,15 @@ def test_connection_pragmas_and_migration_apply_once(tmp_path: Path) -> None:
     assert connection.execute("PRAGMA busy_timeout").fetchone() == (BUSY_TIMEOUT_MS,)
     assert connection.execute("PRAGMA journal_mode").fetchone() == ("delete",)
     apply_migrations(connection, MIGRATIONS)
-    assert connection.execute("SELECT version FROM schema_migrations").fetchall() == [
-        ("0001_activation.sql",)
-    ]
+    assert applied_migrations(connection) == (
+        "0001_activation.sql",
+        "0002_trusted_state.sql",
+    )
+    apply_migrations(connection, MIGRATIONS)
+    assert applied_migrations(connection) == (
+        "0001_activation.sql",
+        "0002_trusted_state.sql",
+    )
 
     reopened = open_connection(database)
     assert reopened.execute("PRAGMA journal_mode").fetchone() == ("delete",)

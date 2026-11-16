@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
@@ -17,6 +19,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
+from edi.domain.canonical import canonical_bytes
 from edi.domain.ids import (
     BaselineRef,
     Digest,
@@ -130,6 +133,71 @@ class PermissionGrant(DomainModel):
     actions: list[GrantAction] = Field(min_length=1)
     expires_at: AwareDatetime | None = None
     revoked_at: AwareDatetime | None = None
+
+
+class Execution(DomainModel):
+    """One observed tool step. A missing cost stays unset."""
+
+    id: EntityId
+    task_id: EntityId
+    step: int = Field(ge=0)
+    tool_digest: Digest | None = None
+    outcome: str = Field(min_length=1)
+    duration_ms: int | None = Field(default=None, ge=0)
+    cost_usd: str | None = None
+
+    @field_validator("cost_usd")
+    @classmethod
+    def cost_is_non_negative_decimal(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            amount = Decimal(value)
+        except InvalidOperation as exc:
+            raise PydanticCustomError(
+                "invalid_permission", "cost is not a decimal"
+            ) from exc
+        if not amount.is_finite() or amount < 0:
+            raise PydanticCustomError("invalid_permission", "cost is not a decimal")
+        return format(amount, "f")
+
+
+class AuditEvent(DomainModel):
+    """Append-only redacted record. Evidence is canonical JSON."""
+
+    id: EntityId
+    edi_instance_id: EntityId
+    actor: Literal["application", "operator", "evaluator", "host_recovery"]
+    action: str = Field(min_length=1)
+    target: str = Field(min_length=1)
+    event_time: AwareDatetime
+    task_id: EntityId | None = None
+    evidence: str = Field(min_length=1)
+
+    @field_validator("evidence")
+    @classmethod
+    def evidence_is_canonical_object(cls, value: str) -> str:
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise PydanticCustomError(
+                "digest_mismatch", "audit evidence is not canonical JSON"
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise PydanticCustomError(
+                "digest_mismatch", "audit evidence is not canonical JSON"
+            )
+        try:
+            canonical = canonical_bytes(parsed).decode("utf-8")
+        except TypeError as exc:
+            raise PydanticCustomError(
+                "digest_mismatch", "audit evidence is not canonical JSON"
+            ) from exc
+        if value != canonical:
+            raise PydanticCustomError(
+                "digest_mismatch", "audit evidence is not canonical JSON"
+            )
+        return value
 
 
 class FilesystemCapability(BaseModel):

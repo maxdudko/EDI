@@ -12,9 +12,11 @@ from pydantic import ValidationError
 from edi.domain.models import (
     Approval,
     ArtifactRef,
+    AuditEvent,
     DomainModel,
     EvaluationReport,
     EvolutionRun,
+    Execution,
     InstanceIdentity,
     PermissionGrant,
     ReuseEvidence,
@@ -44,6 +46,8 @@ def _assert_error(
 @pytest.mark.parametrize(
     ("filename", "model"),
     [
+        ("audit_event.json", AuditEvent),
+        ("execution.json", Execution),
         ("instance_identity.json", InstanceIdentity),
         ("task.json", Task),
         ("permission_grant.json", PermissionGrant),
@@ -122,6 +126,18 @@ def test_reuse_task_must_differ() -> None:
     payload = _load("reuse_evidence.json")
     payload["reuse_task_id"] = payload["source_task_id"]
     _assert_error(payload, ReuseEvidence, "invalid_permission")
+
+
+def test_negative_cost_is_rejected() -> None:
+    payload = _load("execution.json")
+    payload["cost_usd"] = "-1"
+    _assert_error(payload, Execution, "invalid_permission")
+
+
+def test_noncanonical_audit_evidence_is_rejected() -> None:
+    payload = _load("audit_event.json")
+    payload["evidence"] = '{"z":1,"a":1}'
+    _assert_error(payload, AuditEvent, "digest_mismatch")
 
 
 def test_domain_package_does_not_import_sqlite_or_subprocess() -> None:

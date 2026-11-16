@@ -1,0 +1,309 @@
+"""Trusted-state schema, repositories, restart, and backup."""
+
+from __future__ import annotations
+
+import ast
+import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from edi.application.identity import update_model
+from edi.application.secrets import install_secret
+from edi.application.state import (
+    TrustedState,
+    backup_state,
+    load_task,
+    open_state,
+    restore_state,
+    save_task,
+    set_task_status,
+)
+from edi.domain.errors import DomainError
+from edi.domain.models import (
+    AuditEvent,
+    Execution,
+    InstanceIdentity,
+    LineageEvent,
+    PermissionGrant,
+    Task,
+    TaskStatus,
+)
+from edi.persistence.sqlite.repositories import AuditRepository, InstanceRepository
+from edi.persistence.sqlite.store import (
+    PersistenceError,
+    add_skill,
+    applied_migrations,
+    apply_migrations,
+    open_connection,
+    transaction,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+MIGRATIONS = ROOT / "migrations"
+NOW = datetime(2026, 11, 16, 12, tzinfo=UTC)
+LATER = datetime(2026, 11, 16, 13, tzinfo=UTC)
+FIXTURE = "local-provider-fixture"
+SOURCE = ROOT / "src" / "edi"
+
+
+def test_fresh_install_reports_both_migrations(tmp_path: Path) -> None:
+    state = _open(tmp_path)
+    assert applied_migrations(state.connection) == (
+        "0001_activation.sql",
+        "0002_trusted_state.sql",
+    )
+    assert state.connection.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+    apply_migrations(state.connection, MIGRATIONS)
+    assert applied_migrations(state.connection) == (
+        "0001_activation.sql",
+        "0002_trusted_state.sql",
+    )
+    state.close()
+
+
+def test_upgrade_from_activation_keeps_the_skill_row(tmp_path: Path) -> None:
+    partial = tmp_path / "partial"
+    partial.mkdir()
+    shutil.copy(MIGRATIONS / "0001_activation.sql", partial / "0001_activation.sql")
+    connection = open_connection(tmp_path / "state.sqlite3")
+    apply_migrations(connection, partial)
+    assert applied_migrations(connection) == ("0001_activation.sql",)
+    add_skill(connection, "log-parser")
+    apply_migrations(connection, MIGRATIONS)
+    apply_migrations(connection, MIGRATIONS)
+    assert applied_migrations(connection) == (
+        "0001_activation.sql",
+        "0002_trusted_state.sql",
+    )
+    assert connection.execute("SELECT id FROM skills").fetchone() == ("log-parser",)
+    connection.close()
+
+
+def test_save_and_load_task_without_sql_in_cli_or_agent(tmp_path: Path) -> None:
+    state = _open(tmp_path)
+    grant, task = _pair(state.identity.id)
+    stored = save_task(state, task, grant)
+    loaded = load_task(state, task.id)
+    assert loaded.task == stored.task
+    assert loaded.task.status is TaskStatus.created
+    assert loaded.task.edi_instance_id == state.identity.id
+    execution = Execution(
+        schema_version=1,
+        id=str(uuid4()),
+        task_id=task.id,
+        step=0,
+        outcome="observed",
+    )
+    with transaction(state.connection):
+        state.executions.insert(state.connection, execution)
+    assert state.executions.list_for_task(state.connection, task.id) == (execution,)
+    duplicate = execution.model_copy(update={"id": str(uuid4())})
+    with pytest.raises(PersistenceError), transaction(state.connection):
+        state.executions.insert(state.connection, duplicate)
+    _assert_no_sqlite_import(SOURCE / "cli")
+    _assert_no_sqlite_import(SOURCE / "agent")
+    state.close()
+
+
+def test_invalid_relationships_are_rejected(tmp_path: Path) -> None:
+    state = _open(tmp_path)
+    missing = str(uuid4())
+    _grant, _task = _pair(state.identity.id)
+    grant = _grant.model_copy()
+    with pytest.raises(PersistenceError), transaction(state.connection):
+        state.permissions.insert(state.connection, grant, edi_instance_id=missing)
+    task = _task.model_copy(update={"workspace_grant_id": missing})
+    with pytest.raises(PersistenceError), transaction(state.connection):
+        state.tasks.insert(state.connection, task)
+    execution = Execution(
+        schema_version=1,
+        id=str(uuid4()),
+        task_id=missing,
+        step=0,
+        outcome="observed",
+    )
+    with pytest.raises(PersistenceError), transaction(state.connection):
+        state.executions.insert(state.connection, execution)
+    evidence = '{"ok":true}'
+    foreign_instance = AuditEvent(
+        schema_version=1,
+        id=str(uuid4()),
+        edi_instance_id=missing,
+        actor="application",
+        action="task.created",
+        target=missing,
+        event_time=NOW,
+        evidence=evidence,
+    )
+    foreign_task = foreign_instance.model_copy(
+        update={
+            "id": str(uuid4()),
+            "edi_instance_id": state.identity.id,
+            "task_id": missing,
+        }
+    )
+    with pytest.raises(PersistenceError), transaction(state.connection):
+        state.audit.append(state.connection, foreign_instance)
+    with pytest.raises(PersistenceError), transaction(state.connection):
+        state.audit.append(state.connection, foreign_task)
+    assert state.connection.execute("SELECT COUNT(*) FROM tasks").fetchone() == (0,)
+    state.close()
+
+
+def test_secret_is_not_written_to_audit(tmp_path: Path) -> None:
+    state = _open(tmp_path)
+    install_secret(state.state_dir, FIXTURE)
+    event = AuditEvent(
+        schema_version=1,
+        id=str(uuid4()),
+        edi_instance_id=state.identity.id,
+        actor="application",
+        action="task.created",
+        target=state.identity.id,
+        event_time=NOW,
+        evidence='{"note":"' + FIXTURE + '"}',
+    )
+    with pytest.raises(PersistenceError) as caught, transaction(state.connection):
+        state.audit.append(state.connection, event, secret=FIXTURE)
+    assert "secret" in str(caught.value)
+    assert FIXTURE not in str(caught.value)
+    assert state.connection.execute("SELECT COUNT(*) FROM audit_events").fetchone() == (
+        0,
+    )
+    state.close()
+
+
+def test_second_instance_id_is_refused(tmp_path: Path) -> None:
+    state = _open(tmp_path)
+    other = InstanceIdentity(
+        schema_version=1,
+        id=str(uuid4()),
+        created_at=LATER,
+        lineage=[LineageEvent(schema_version=1, recorded_at=LATER, model_ref="")],
+    )
+    with pytest.raises(PersistenceError), transaction(state.connection):
+        state.instances.bind(state.connection, other, "other/model")
+    assert state.instances.bound_id(state.connection) == state.identity.id
+    state.close()
+
+
+def test_model_change_keeps_the_instance_row(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    config_dir = tmp_path / "config"
+    state = open_state(state_dir, config_dir, MIGRATIONS, now=NOW)
+    created = state.instances.created_at(state.connection)
+    state.close()
+    update_model(
+        state_dir,
+        config_dir,
+        provider="openai",
+        model_id="gpt-5.6-luna",
+        now=LATER,
+    )
+    again = open_state(state_dir, config_dir, MIGRATIONS, now=LATER)
+    assert again.identity.id == state.identity.id
+    assert again.instances.created_at(again.connection) == created
+    assert again.instances.model_ref(again.connection) == "openai/gpt-5.6-luna"
+    again.close()
+
+
+def test_restart_marks_unfinished_work_interrupted(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    config_dir = tmp_path / "config"
+    state = open_state(state_dir, config_dir, MIGRATIONS, now=NOW)
+    running = _save(state, "running request")
+    finished = _save(state, "finished request")
+    set_task_status(state, running.id, TaskStatus.running, "application", now=LATER)
+    set_task_status(state, finished.id, TaskStatus.running, "application", now=LATER)
+    set_task_status(state, finished.id, TaskStatus.succeeded, "application", now=LATER)
+    with pytest.raises(DomainError):
+        set_task_status(
+            state, running.id, TaskStatus.interrupted, "application", now=LATER
+        )
+    assert load_task(state, running.id).task.status is TaskStatus.running
+    state.close()
+
+    reopened = open_state(state_dir, config_dir, MIGRATIONS, now=LATER)
+    assert load_task(reopened, running.id).task.status is TaskStatus.interrupted
+    assert load_task(reopened, finished.id).task.status is TaskStatus.succeeded
+    events = AuditRepository().list_for_task(reopened.connection, running.id)
+    assert any(
+        event.actor == "host_recovery" and event.action == "task.interrupted"
+        for event in events
+    )
+    finished_events = AuditRepository().list_for_task(reopened.connection, finished.id)
+    assert all(event.action != "task.interrupted" for event in finished_events)
+    reopened.close()
+
+
+def test_restore_keeps_identity_and_audit(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    config_dir = tmp_path / "config"
+    state = open_state(state_dir, config_dir, MIGRATIONS, now=NOW)
+    install_secret(state_dir, FIXTURE)
+    task = _save(state, "backup request")
+    backup = tmp_path / "backup"
+    backup_state(state, backup)
+    names = sorted(path.name for path in backup.iterdir())
+    assert names == ["identity.json", "state.sqlite3"]
+    assert FIXTURE not in (backup / "identity.json").read_text(encoding="utf-8")
+    state.close()
+
+    restored_dir = tmp_path / "restored"
+    connection = restore_state(backup, restored_dir)
+    assert InstanceRepository().bound_id(connection) == task.edi_instance_id
+    events = AuditRepository().list_for_task(connection, task.id)
+    assert len(events) == 1
+    assert events[0].edi_instance_id == task.edi_instance_id
+    assert events[0].task_id == task.id
+    assert FIXTURE not in events[0].evidence
+    connection.close()
+
+
+def _open(tmp_path: Path) -> TrustedState:
+    return open_state(tmp_path / "state", tmp_path / "config", MIGRATIONS, now=NOW)
+
+
+def _pair(instance_id: str) -> tuple[PermissionGrant, Task]:
+    grant_id = str(uuid4())
+    grant = PermissionGrant(
+        schema_version=1,
+        id=grant_id,
+        subject=instance_id,
+        resource_scope="workspace/logs",
+        actions=["read"],
+        expires_at=None,
+        revoked_at=None,
+    )
+    task = Task(
+        schema_version=1,
+        id=str(uuid4()),
+        edi_instance_id=instance_id,
+        request="Normalize this approved log file",
+        status=TaskStatus.created,
+        workspace_grant_id=grant_id,
+        created_at=NOW,
+    )
+    return grant, task
+
+
+def _save(state: TrustedState, request: str) -> Task:
+    grant, task = _pair(state.identity.id)
+    saved = task.model_copy(update={"request": request})
+    return save_task(state, saved, grant).task
+
+
+def _assert_no_sqlite_import(directory: Path) -> None:
+    for path in directory.glob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = {alias.name.split(".", maxsplit=1)[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module is not None:
+                names = {node.module.split(".", maxsplit=1)[0]}
+            else:
+                continue
+            assert "sqlite3" not in names
