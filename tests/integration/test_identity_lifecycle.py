@@ -60,7 +60,7 @@ def test_restart_and_model_change_keep_the_instance_id(tmp_path: Path) -> None:
     assert len(restored.identity.lineage) == 2
     snapshot = public_snapshot(restored)
     assert snapshot["edi_instance_id"] == first.identity.id
-    assert snapshot["secret"] == "absent"
+    assert snapshot["secret"] == "absent"  # pragma: allowlist secret
 
 
 def test_config_instance_id_mismatch_leaves_identity_in_place(tmp_path: Path) -> None:

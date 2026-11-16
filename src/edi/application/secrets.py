@@ -19,7 +19,7 @@ from edi.application.paths import (
     write_private,
 )
 
-SECRET_FILENAME = "provider.secret"
+SECRET_FILENAME = "provider.secret"  # pragma: allowlist secret
 # Same names the offline help test strips before launching the CLI.
 BLOCKED_ENVIRONMENT = (
     "OPENAI_API_KEY",
