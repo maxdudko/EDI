@@ -15,6 +15,7 @@ from edi.domain.models import (
     DomainModel,
     EvaluationReport,
     EvolutionRun,
+    InstanceIdentity,
     PermissionGrant,
     ReuseEvidence,
     SkillManifest,
@@ -43,6 +44,7 @@ def _assert_error(
 @pytest.mark.parametrize(
     ("filename", "model"),
     [
+        ("instance_identity.json", InstanceIdentity),
         ("task.json", Task),
         ("permission_grant.json", PermissionGrant),
         ("skill_manifest.json", SkillManifest),

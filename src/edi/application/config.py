@@ -1,0 +1,120 @@
+"""Validated nonsecret local configuration.
+
+Unknown fields are rejected. This model has no workspace root, grant action,
+shell, network, or budget field. Budget caps stay in the evaluation plan.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic_core import PydanticCustomError
+
+from edi.application.paths import read_private, write_private
+from edi.domain.canonical import canonical_bytes
+from edi.domain.errors import DomainError
+from edi.domain.ids import EntityId, parse_entity_id
+
+CONFIG_FILENAME = "config.json"
+
+
+class ConfigError(Exception):
+    """A config file is present and unusable. The message names the field only."""
+
+    def __init__(self, path: Path, field: str) -> None:
+        self.path = path
+        self.field = field
+        super().__init__(f"invalid configuration at {path}: field {field}")
+
+
+class LocalConfig(BaseModel):
+    """Nonsecret settings. An empty instance id means init has not assigned one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1]
+    instance_id: str = ""
+    environment: Literal["local"] = "local"
+    provider: str = ""
+    model_id: str = ""
+    permission_refs: list[EntityId] = Field(default_factory=list)
+
+    @field_validator("instance_id")
+    @classmethod
+    def instance_id_is_empty_or_uuid(cls, value: str) -> str:
+        if value == "":
+            return ""
+        try:
+            return parse_entity_id(value)
+        except DomainError as exc:
+            raise PydanticCustomError(
+                exc.code.value, "instance id is not a UUID"
+            ) from None
+
+    @field_validator("provider", "model_id")
+    @classmethod
+    def model_setting_is_one_line(cls, value: str) -> str:
+        if any(char in value for char in "\n\r\x00"):
+            raise PydanticCustomError(
+                "invalid_permission", "model setting must be one line"
+            )
+        return value
+
+
+def model_ref(provider: str, model_id: str) -> str:
+    """Return the lineage reference for a provider and model id."""
+    if provider == "" and model_id == "":
+        return ""
+    return f"{provider}/{model_id}"
+
+
+def split_model_ref(ref: str) -> tuple[str, str]:
+    """Inverse of :func:`model_ref` for the last recorded lineage entry."""
+    if ref == "":
+        return "", ""
+    provider, separator, model_id = ref.partition("/")
+    if separator == "":
+        return ref, ""
+    return provider, model_id
+
+
+def config_path(directory: Path) -> Path:
+    return directory / CONFIG_FILENAME
+
+
+def dump_config(config: LocalConfig) -> bytes:
+    return canonical_bytes(config.model_dump(mode="json")) + b"\n"
+
+
+def load_config(path: Path) -> LocalConfig:
+    """Load config JSON. A failure names the field and leaves the file unchanged."""
+    try:
+        raw = read_private(path)
+    except OSError:
+        raise ConfigError(path, "body") from None
+    try:
+        payload = json.loads(raw)
+    except (UnicodeError, json.JSONDecodeError):
+        raise ConfigError(path, "body") from None
+    if not isinstance(payload, dict):
+        raise ConfigError(path, "body") from None
+    try:
+        return LocalConfig.model_validate(payload)
+    except ValidationError as exc:
+        raise ConfigError(path, _field(exc)) from None
+
+
+def save_config(path: Path, config: LocalConfig) -> None:
+    write_private(path, dump_config(config))
+
+
+def _field(exc: ValidationError) -> str:
+    errors = exc.errors()
+    if not errors:
+        return "body"
+    location = errors[0].get("loc", ())
+    parts = [str(item) for item in location if not isinstance(item, int)]
+    return ".".join(parts) if parts else "body"

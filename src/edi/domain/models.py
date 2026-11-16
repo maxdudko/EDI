@@ -99,6 +99,21 @@ class ApprovalDecision(StrEnum):
     EXPIRED = "EXPIRED"
 
 
+class LineageEvent(DomainModel):
+    """A recorded model reference. It does not change the instance id."""
+
+    recorded_at: AwareDatetime
+    model_ref: str
+
+
+class InstanceIdentity(DomainModel):
+    """Stable local instance. Model changes append lineage."""
+
+    id: EntityId
+    created_at: AwareDatetime
+    lineage: list[LineageEvent] = Field(min_length=1)
+
+
 class Task(DomainModel):
     id: EntityId
     edi_instance_id: EntityId

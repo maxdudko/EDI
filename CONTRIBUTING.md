@@ -17,7 +17,21 @@ uv run edi --help
 
 `uv sync` creates `.venv` from the lock, installs the package in editable mode, and installs the dev group. A second clean directory that runs `uv sync` against the same lock resolves the same versions.
 
-`config/edi.example.toml` is a nonsecret example. The `edi` command does not read it.
+`config/edi.example.toml` is a nonsecret example. `edi --help` does not read it. `edi identity` writes a separate `config.json`.
+
+## Local instance
+
+`edi identity` creates the local instance. The default state directory is `$XDG_DATA_HOME/edi`, or `~/.local/share/edi` when `XDG_DATA_HOME` is unset. The default config directory is `$XDG_CONFIG_HOME/edi`, or `~/.config/edi`. `EDI_STATE_DIR` and `EDI_CONFIG_DIR` select those two directories.
+
+The instance id is written once. A later change to the model provider or model id keeps that id.
+
+Checks still need no API key. A local BYOK value belongs in `provider.secret` inside the state directory, mode `0600`:
+
+```bash
+install -m 600 "$KEY_FILE" "${EDI_STATE_DIR:-$HOME/.local/share/edi}/provider.secret"
+```
+
+`edi identity` prints `secret: present`, `secret: absent`, or `secret: unreadable`. It does not accept the value as an argument and it does not print the file. Installing the file does not qualify a provider. A sandbox child receives `PATH` only, and only when that value does not carry a provider credential.
 
 ## Checks
 
