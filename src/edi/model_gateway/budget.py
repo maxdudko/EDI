@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 from enum import StrEnum
 
@@ -39,9 +40,13 @@ class BudgetCaps:
     output_tokens: int
 
 
-# eval-plan.md §7.1
+# eval-plan.md §7.1. These ceilings are not a new gate.
 TASK_CAPS = BudgetCaps(Decimal("1.00"), 8, 40_000, 12_000)
 EVOLUTION_CAPS = BudgetCaps(Decimal("5.00"), 20, 120_000, 40_000)
+TASK_STEP_CAP = 15
+EVOLUTION_STEP_CAP = 30
+TASK_WALL_CLOCK = timedelta(minutes=5)
+EVOLUTION_WALL_CLOCK = timedelta(minutes=20)
 
 
 @dataclass(frozen=True)

@@ -16,7 +16,7 @@ _SKILL_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
-_GRANTABLE = frozenset({"read", "stage_input", "commit_output"})
+_GRANTABLE = frozenset({"read", "stage_input", "commit_output", "disclose"})
 
 
 def _reject(exc: DomainError) -> NoReturn:
