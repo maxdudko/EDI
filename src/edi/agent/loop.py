@@ -1,0 +1,94 @@
+"""Host step loop. The provider text does not cancel, extend, or succeed a task."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Protocol
+
+from edi.agent.classify import Classified, classify_observation
+from edi.agent.tools import Observation, ToolHost, dispatch
+from edi.domain.models import FailureClassification, TaskStatus
+from edi.model_gateway.budget import TASK_STEP_CAP, TASK_WALL_CLOCK
+
+
+class ProposalSource(Protocol):
+    """One model turn. The returned text is a proposal, not a decision."""
+
+    def propose(self, step: int) -> str:
+        """Return a JSON object naming a tool. The host may ignore it."""
+
+
+@dataclass
+class OperatorCancel:
+    """Operator stop flag. Proposal text cannot set or clear it."""
+
+    requested: bool = False
+
+
+@dataclass(frozen=True)
+class LoopResult:
+    """The host decision after the loop stops."""
+
+    status: TaskStatus
+    calls: int
+    classification: FailureClassification | None
+    authorizes_skill: bool
+    names: tuple[str, ...]
+    records: int | None
+
+
+def host_stop(
+    step: int, started_at: datetime, now: datetime, cancelled: bool
+) -> TaskStatus | None:
+    """Return a terminal status when the host, not the provider, must stop."""
+    if cancelled:
+        return TaskStatus.cancelled
+    if step >= TASK_STEP_CAP or now - started_at >= TASK_WALL_CLOCK:
+        return TaskStatus.budget_exceeded
+    return None
+
+
+def run_loop(
+    source: ProposalSource,
+    host: ToolHost,
+    cancel: OperatorCancel,
+    record: Callable[[int, Observation], None],
+    *,
+    started_at: datetime,
+    clock: Callable[[], datetime],
+) -> LoopResult:
+    """Call the provider only while the step, deadline, and cancel checks pass."""
+    calls = 0
+    names: tuple[str, ...] = ()
+    records: int | None = None
+    step = 0
+    while True:
+        status = host_stop(step, started_at, clock(), cancel.requested)
+        if status is not None:
+            return LoopResult(status, calls, None, False, names, records)
+        observation = dispatch(source.propose(step), host)
+        calls += 1
+        record(step, observation)
+        step += 1
+        if observation.tool == "workspace.list" and observation.code == "ok":
+            names = observation.names
+        if observation.records is not None:
+            records = observation.records
+        if observation.code == "ok" and observation.tool == "structured.summarize":
+            return LoopResult(TaskStatus.succeeded, calls, None, False, names, records)
+        if observation.code != "ok":
+            classified = _classified(observation.code)
+            return LoopResult(
+                TaskStatus.failed,
+                calls,
+                classified.classification,
+                classified.authorizes_skill,
+                names,
+                records,
+            )
+
+
+def _classified(code: str) -> Classified:
+    return classify_observation(code)
