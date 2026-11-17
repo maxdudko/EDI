@@ -45,6 +45,18 @@ class StoredGrant:
     edi_instance_id: str
 
 
+@dataclass(frozen=True)
+class WorkspaceBinding:
+    """Inode captured for one operator grant. The hint is not authority."""
+
+    grant_id: str
+    actor: str
+    root_dev: int
+    root_ino: int
+    root_hint: str
+    created_at: datetime
+
+
 class InstanceRepository:
     """Record the identity-file id. A different id is refused."""
 
@@ -127,6 +139,25 @@ class PermissionRepository:
             ),
         )
 
+    def revoke(
+        self, connection: sqlite3.Connection, grant_id: str, *, when: datetime
+    ) -> PermissionGrant:
+        current = self.get(connection, grant_id)
+        if current.grant.revoked_at is not None:
+            raise PersistenceError("grant is already revoked")
+        connection.execute(
+            """
+            UPDATE permission_grants
+            SET revoked_at = ?
+            WHERE id = ? AND revoked_at IS NULL
+            """,
+            (_stamp(when), grant_id),
+        )
+        updated = self.get(connection, grant_id)
+        if updated.grant.revoked_at != when:
+            raise PersistenceError("grant was not revoked")
+        return updated.grant
+
     def get(self, connection: sqlite3.Connection, grant_id: str) -> StoredGrant:
         row = connection.execute(
             """
@@ -158,6 +189,47 @@ class PermissionRepository:
         except ValidationError as exc:
             raise PersistenceError("grant row is not a valid grant") from exc
         return StoredGrant(grant, str(row[1]))
+
+
+class WorkspaceBindingRepository:
+    def insert(self, connection: sqlite3.Connection, binding: WorkspaceBinding) -> None:
+        if binding.actor != "operator":
+            raise PersistenceError("workspace binding actor must be operator")
+        connection.execute(
+            """
+            INSERT INTO workspace_bindings (
+                grant_id, actor, root_dev, root_ino, root_hint, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                binding.grant_id,
+                binding.actor,
+                binding.root_dev,
+                binding.root_ino,
+                binding.root_hint,
+                _stamp(binding.created_at),
+            ),
+        )
+
+    def get(self, connection: sqlite3.Connection, grant_id: str) -> WorkspaceBinding:
+        row = connection.execute(
+            """
+            SELECT grant_id, actor, root_dev, root_ino, root_hint, created_at
+            FROM workspace_bindings
+            WHERE grant_id = ?
+            """,
+            (grant_id,),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("binding is missing")
+        return WorkspaceBinding(
+            grant_id=str(row[0]),
+            actor=str(row[1]),
+            root_dev=int(row[2]),
+            root_ino=int(row[3]),
+            root_hint=str(row[4]),
+            created_at=_parse_stamp(str(row[5])),
+        )
 
 
 class TaskRepository:

@@ -49,17 +49,19 @@ FIXTURE = "local-provider-fixture"
 SOURCE = ROOT / "src" / "edi"
 
 
-def test_fresh_install_reports_both_migrations(tmp_path: Path) -> None:
+def test_fresh_install_reports_applied_migrations(tmp_path: Path) -> None:
     state = _open(tmp_path)
     assert applied_migrations(state.connection) == (
         "0001_activation.sql",
         "0002_trusted_state.sql",
+        "0003_workspace_bindings.sql",
     )
     assert state.connection.execute("PRAGMA journal_mode").fetchone() == ("delete",)
     apply_migrations(state.connection, MIGRATIONS)
     assert applied_migrations(state.connection) == (
         "0001_activation.sql",
         "0002_trusted_state.sql",
+        "0003_workspace_bindings.sql",
     )
     state.close()
 
@@ -77,6 +79,7 @@ def test_upgrade_from_activation_keeps_the_skill_row(tmp_path: Path) -> None:
     assert applied_migrations(connection) == (
         "0001_activation.sql",
         "0002_trusted_state.sql",
+        "0003_workspace_bindings.sql",
     )
     assert connection.execute("SELECT id FROM skills").fetchone() == ("log-parser",)
     connection.close()
