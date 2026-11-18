@@ -67,6 +67,7 @@ def open_state(
     migrations: Path,
     *,
     now: datetime | None = None,
+    reconcile: bool = True,
 ) -> TrustedState:
     """Open identity, migrate the database, and bind that same instance id."""
     moment = datetime.now(UTC) if now is None else now
@@ -77,7 +78,8 @@ def open_state(
     try:
         with transaction(connection):
             InstanceRepository().bind(connection, opened.identity, ref)
-            reconcile_tasks(connection, now=moment)
+            if reconcile:
+                reconcile_tasks(connection, now=moment)
     except Exception:
         connection.close()
         raise

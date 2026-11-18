@@ -1,0 +1,5 @@
+instance: missing
+config: missing
+secret: absent
+grants: unavailable
+setup: run edi init

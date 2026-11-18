@@ -1,18 +1,45 @@
 """Command-line entry point.
 
-`edi` and `edi --help` do not read config or the network. `edi identity` reads
-the local instance files, prints a masked secret status, and does not call a provider.
+Handlers call application services. They do not choose transitions, grants,
+or tools, and they do not call a provider.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
-from edi.application.config import ConfigError
-from edi.application.identity import IdentityError, open_instance, render_diagnostic
-from edi.application.paths import LayoutError, config_dir, state_dir
+from edi.application.config import ConfigError, config_path
+from edi.application.identity import (
+    IdentityError,
+    identity_path,
+    open_instance,
+    public_snapshot,
+    render_diagnostic,
+)
+from edi.application.inspection import (
+    TaskSummary,
+    inspect_task,
+    list_events,
+    list_tasks,
+)
+from edi.application.paths import LayoutError, config_dir, migration_dir, state_dir
+from edi.application.runtime import cancel_task, run_structured_task
+from edi.application.secrets import mask_text, secret_status, stored_secret
+from edi.application.state import TrustedState, open_state
+from edi.application.workspace import (
+    grant_workspace,
+    list_workspace_grants,
+    revoke_workspace_grant,
+)
+from edi.audit.trace import EventView, TaskTrace
+from edi.domain.canonical import canonical_bytes
+from edi.domain.errors import DomainError
+from edi.environment.linux_workspace.adapter import WorkspaceDenied
+from edi.persistence.sqlite.store import PersistenceError
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -20,16 +47,62 @@ def build_parser() -> argparse.ArgumentParser:
         prog="edi",
         description=(
             "EDI v0.1 command-line interface. "
-            "`edi identity` reports the local instance and does not call a provider."
+            "Commands call local services and do not call a provider."
         ),
     )
     commands = parser.add_subparsers(dest="command")
+    _locations(commands.add_parser("init", help="Create the local instance."))
+    _locations(commands.add_parser("config", help="Show nonsecret configuration."))
+    _locations(
+        commands.add_parser("doctor", help="Report local setup without a provider.")
+    )
     identity = commands.add_parser(
         "identity",
         help="Show the local instance id and whether a provider secret is stored.",
     )
-    identity.add_argument("--state-dir", type=Path, default=None)
-    identity.add_argument("--config-dir", type=Path, default=None)
+    _locations(identity)
+    workspace = commands.add_parser(
+        "workspace", help="Grant, list, or revoke workspace access."
+    )
+    workspace_commands = workspace.add_subparsers(
+        dest="workspace_command", required=True
+    )
+    grant = workspace_commands.add_parser(
+        "grant", help="Grant a relative workspace directory."
+    )
+    grant.add_argument("path")
+    grant.add_argument("--read", action="store_true")
+    grant.add_argument("--stage-input", action="store_true")
+    grant.add_argument("--commit-output", action="store_true")
+    grant.add_argument("--disclose", action="store_true")
+    _locations(grant)
+    listed = workspace_commands.add_parser(
+        "list", help="Show grant scope and permission state."
+    )
+    _locations(listed)
+    revoke = workspace_commands.add_parser("revoke", help="Revoke one grant.")
+    revoke.add_argument("grant_id")
+    _locations(revoke)
+    task = commands.add_parser("task", help="Run, show, list, or cancel a task.")
+    task_commands = task.add_subparsers(dest="task_command", required=True)
+    run = task_commands.add_parser("run", help="Run one structured-data task.")
+    run.add_argument("request")
+    run.add_argument("--grant", required=True)
+    run.add_argument("--file", required=True)
+    run.add_argument("--cancel", action="store_true")
+    _locations(run)
+    show = task_commands.add_parser("show", help="Show one task outcome.")
+    show.add_argument("task_id")
+    _locations(show)
+    _locations(task_commands.add_parser("list", help="List task history."))
+    cancel = task_commands.add_parser("cancel", help="Cancel a created task.")
+    cancel.add_argument("task_id")
+    _locations(cancel)
+    audit = commands.add_parser(
+        "audit", help="Show redacted audit decisions for one task."
+    )
+    audit.add_argument("task_id")
+    _locations(audit)
     return parser
 
 
@@ -43,19 +116,440 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
+    if args.command == "init":
+        return _init(args)
+    if args.command == "config":
+        return _config(args)
+    if args.command == "doctor":
+        return _doctor(args)
     if args.command == "identity":
-        return _show_identity(args.state_dir, args.config_dir)
+        return _identity(args)
+    if args.command == "workspace":
+        return _workspace(args)
+    if args.command == "task":
+        return _task(args)
+    if args.command == "audit":
+        return _audit(args)
     parser.print_help()
     return 0
 
 
-def _show_identity(state: Path | None, config: Path | None) -> int:
-    state_path = state_dir() if state is None else state
-    config_path = config_dir() if config is None else config
+def _locations(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--state-dir", type=Path, default=None)
+    parser.add_argument("--config-dir", type=Path, default=None)
+    parser.add_argument("--json", action="store_true")
+
+
+def _init(args: argparse.Namespace) -> int:
+    state, config = _dirs(args)
     try:
-        opened = open_instance(state_path, config_path)
+        opened = open_instance(state, config)
     except (IdentityError, ConfigError, LayoutError) as exc:
-        print(str(exc), file=sys.stderr)
+        return _fail(state, str(exc))
+    payload = {"edi_instance_id": opened.identity.id}
+    text = f"edi_instance_id: {opened.identity.id}\n"
+    _emit(state, text, args.json, payload)
+    return 0
+
+
+def _config(args: argparse.Namespace) -> int:
+    state, config = _dirs(args)
+    if not _configured(state, config):
+        print("missing configuration: run edi init", file=sys.stderr)
         return 1
+    try:
+        opened = open_instance(state, config)
+    except (IdentityError, ConfigError, LayoutError) as exc:
+        return _fail(state, str(exc))
+    refs = list(opened.config.permission_refs)
+    payload = {
+        "instance_id": opened.identity.id,
+        "model_id": opened.config.model_id,
+        "permission_refs": refs,
+        "provider": opened.config.provider,
+    }
+    shown = "[]" if refs == [] else ",".join(refs)
+    text = (
+        f"instance_id: {opened.identity.id}\n"
+        f"provider: {opened.config.provider}\n"
+        f"model_id: {opened.config.model_id}\n"
+        f"permission_refs: {shown}\n"
+    )
+    _emit(state, text, args.json, payload)
+    return 0
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    state, config = _dirs(args)
+    identity_ok = _file_ready(identity_path(state))
+    config_ok = _file_ready(config_path(config))
+    secret = secret_status(state).value if state.exists() else "absent"
+    view: dict[str, object] = {
+        "config": "present" if config_ok else "missing",
+        "grants": "unavailable",
+        "instance": "missing",
+        "secret": secret,
+        "setup": "run edi init",
+    }
+    if identity_ok:
+        try:
+            opened = open_state(state, config, migration_dir(), now=_now())
+        except (IdentityError, ConfigError, LayoutError, PersistenceError) as exc:
+            return _fail(state, str(exc))
+        try:
+            count = len(list_workspace_grants(opened, now=_now()))
+            view = {
+                "config": "present" if config_ok else "missing",
+                "grants": count,
+                "instance": opened.identity.id,
+                "secret": secret,
+                "setup": "ready",
+            }
+        finally:
+            opened.close()
+    _emit(state, _doctor_text(view), args.json, view)
+    return 0
+
+
+def _identity(args: argparse.Namespace) -> int:
+    state, config = _dirs(args)
+    try:
+        opened = open_instance(state, config)
+    except (IdentityError, ConfigError, LayoutError) as exc:
+        return _fail(state, str(exc))
+    if args.json:
+        _emit(state, "", True, public_snapshot(opened))
+        return 0
     sys.stdout.write(render_diagnostic(opened))
     return 0
+
+
+def _workspace(args: argparse.Namespace) -> int:
+    state, config = _dirs(args)
+    if _missing(state):
+        return 1
+    try:
+        opened = open_state(state, config, migration_dir(), now=_now())
+    except (IdentityError, ConfigError, LayoutError, PersistenceError) as exc:
+        return _fail(state, str(exc))
+    try:
+        return _workspace_command(args, opened, state)
+    finally:
+        opened.close()
+
+
+def _cancel(args: argparse.Namespace, state: Path, config: Path) -> int:
+    """Stop a created task before recovery rewrites it as interrupted."""
+    try:
+        opened = open_state(state, config, migration_dir(), now=_now(), reconcile=False)
+    except (IdentityError, ConfigError, LayoutError, PersistenceError) as exc:
+        return _fail(state, str(exc))
+    try:
+        stored = cancel_task(opened, str(args.task_id), now=_now())
+    except PersistenceError as exc:
+        return _fail(state, str(exc))
+    finally:
+        opened.close()
+    payload = {"status": stored.task.status.value, "task_id": stored.task.id}
+    text = f"task_id: {stored.task.id}\nstatus: {stored.task.status.value}\n"
+    _emit(state, text, args.json, payload)
+    return 0
+
+
+def _task(args: argparse.Namespace) -> int:
+    state, config = _dirs(args)
+    if _missing(state):
+        return 1
+    if args.task_command == "cancel":
+        return _cancel(args, state, config)
+    try:
+        opened = open_state(state, config, migration_dir(), now=_now())
+    except (IdentityError, ConfigError, LayoutError, PersistenceError) as exc:
+        return _fail(state, str(exc))
+    try:
+        return _task_command(args, opened, state)
+    finally:
+        opened.close()
+
+
+def _audit(args: argparse.Namespace) -> int:
+    state, config = _dirs(args)
+    if _missing(state):
+        return 1
+    try:
+        opened = open_state(state, config, migration_dir(), now=_now())
+    except (IdentityError, ConfigError, LayoutError, PersistenceError) as exc:
+        return _fail(state, str(exc))
+    try:
+        events = _all_events(opened, str(args.task_id))
+    except PersistenceError as exc:
+        return _fail(state, str(exc))
+    finally:
+        opened.close()
+    payload = {
+        "events": [
+            {"action": event.action, "decision": event.decision} for event in events
+        ]
+    }
+    text = "".join(f"{event.action} {event.decision}\n" for event in events)
+    _emit(state, text, args.json, payload)
+    return 0
+
+
+def _workspace_command(
+    args: argparse.Namespace, opened: TrustedState, state: Path
+) -> int:
+    moment = _now()
+    try:
+        if args.workspace_command == "grant":
+            grant = grant_workspace(
+                opened, str(args.path), _actions(args), cwd=Path.cwd(), now=moment
+            )
+            payload = _grant_payload(
+                grant.id, grant.resource_scope, grant.actions, "active"
+            )
+            _emit(state, _grant_text(payload), args.json, payload)
+            return 0
+        if args.workspace_command == "list":
+            views = list_workspace_grants(opened, now=moment)
+            grants = [
+                _grant_payload(
+                    item.grant.id,
+                    item.grant.resource_scope,
+                    item.grant.actions,
+                    item.state,
+                )
+                for item in views
+            ]
+            text = (
+                "grants: none\n"
+                if grants == []
+                else "".join(_grant_text(item) for item in grants)
+            )
+            _emit(state, text, args.json, {"grants": grants})
+            return 0
+        if args.workspace_command == "revoke":
+            grant = revoke_workspace_grant(opened, str(args.grant_id), now=moment)
+            payload = {"grant_id": grant.id, "state": "revoked"}
+            _emit(state, f"grant_id: {grant.id}\nstate: revoked\n", args.json, payload)
+            return 0
+    except (WorkspaceDenied, PersistenceError, DomainError) as exc:
+        return _fail(state, str(exc))
+    return 1
+
+
+def _task_command(args: argparse.Namespace, opened: TrustedState, state: Path) -> int:
+    moment = _now()
+    try:
+        if args.task_command == "run":
+            ran = run_structured_task(
+                opened,
+                str(args.grant),
+                str(args.request),
+                str(args.file),
+                cancel=bool(args.cancel),
+                now=moment,
+            )
+            trace = inspect_task(opened, ran.task_id)
+            payload = _run_payload(ran.task_id, ran.result.records, trace)
+            _emit(state, _run_text(payload), args.json, payload)
+            return 0
+        if args.task_command == "show":
+            trace = inspect_task(opened, str(args.task_id))
+            payload = _show_payload(trace)
+            _emit(state, _show_text(payload), args.json, payload)
+            return 0
+        if args.task_command == "list":
+            tasks = _all_tasks(opened)
+            payload = {
+                "tasks": [
+                    {
+                        "request": item.request,
+                        "status": item.status,
+                        "task_id": item.task_id,
+                    }
+                    for item in tasks
+                ]
+            }
+            text = "".join(
+                f"task_id: {item.task_id}\nstatus: {item.status}\nrequest: {item.request}\n"
+                for item in tasks
+            )
+            _emit(state, text if text != "" else "tasks: none\n", args.json, payload)
+            return 0
+    except (WorkspaceDenied, PersistenceError, DomainError) as exc:
+        return _fail(state, str(exc))
+    return 1
+
+
+def _all_events(opened: TrustedState, task_id: str) -> tuple[EventView, ...]:
+    found: list[EventView] = []
+    cursor: str | None = None
+    while True:
+        page = list_events(opened, task_id, limit=50, after=cursor)
+        found.extend(page.events)
+        if page.next_cursor is None:
+            return tuple(found)
+        cursor = page.next_cursor
+
+
+def _all_tasks(opened: TrustedState) -> tuple[TaskSummary, ...]:
+    found: list[TaskSummary] = []
+    cursor: str | None = None
+    while True:
+        page = list_tasks(opened, limit=50, after=cursor)
+        found.extend(page.tasks)
+        if page.next_cursor is None:
+            return tuple(found)
+        cursor = page.next_cursor
+
+
+def _actions(args: argparse.Namespace) -> list[str]:
+    actions: list[str] = []
+    if args.read:
+        actions.append("read")
+    if args.stage_input:
+        actions.append("stage_input")
+    if args.commit_output:
+        actions.append("commit_output")
+    if args.disclose:
+        actions.append("disclose")
+    return actions
+
+
+def _grant_payload(
+    grant_id: str, scope: str, actions: list[str], state: str
+) -> dict[str, object]:
+    return {
+        "actions": list(actions),
+        "grant_id": grant_id,
+        "scope": scope,
+        "state": state,
+    }
+
+
+def _grant_text(payload: dict[str, object]) -> str:
+    actions = payload["actions"]
+    assert isinstance(actions, list)
+    shown = ",".join(str(item) for item in actions)
+    return (
+        f"grant_id: {payload['grant_id']}\n"
+        f"scope: {payload['scope']}\n"
+        f"actions: {shown}\n"
+        f"state: {payload['state']}\n"
+    )
+
+
+def _run_payload(
+    task_id: str, records: int | None, trace: TaskTrace
+) -> dict[str, object]:
+    usage, estimated = _usage(trace)
+    payload: dict[str, object] = {
+        "denial": trace.denial_reason if trace.denial_reason != "" else "none",
+        "records": "none" if records is None else records,
+        "status": trace.status,
+        "task_id": task_id,
+        "usage": usage,
+    }
+    if estimated is not None:
+        payload["estimated_usd"] = estimated
+    return payload
+
+
+def _run_text(payload: dict[str, object]) -> str:
+    lines = [
+        f"task_id: {payload['task_id']}",
+        f"status: {payload['status']}",
+        f"records: {payload['records']}",
+        _usage_line(payload),
+        f"denial: {payload['denial']}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _show_payload(trace: TaskTrace) -> dict[str, object]:
+    usage, estimated = _usage(trace)
+    payload: dict[str, object] = {
+        "classification": trace.classification,
+        "denial": trace.denial_reason if trace.denial_reason != "" else "none",
+        "request": trace.request,
+        "status": trace.status,
+        "task_id": trace.task_id,
+        "usage": usage,
+    }
+    if estimated is not None:
+        payload["estimated_usd"] = estimated
+    return payload
+
+
+def _show_text(payload: dict[str, object]) -> str:
+    lines = [
+        f"task_id: {payload['task_id']}",
+        f"status: {payload['status']}",
+        f"classification: {payload['classification']}",
+        f"denial: {payload['denial']}",
+        _usage_line(payload),
+        f"request: {payload['request']}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _usage(trace: TaskTrace) -> tuple[str, str | None]:
+    if trace.model_calls == ():
+        return "none", None
+    call = trace.model_calls[-1]
+    return call.usage_status, call.estimated_usd
+
+
+def _usage_line(payload: dict[str, object]) -> str:
+    if "estimated_usd" not in payload:
+        return f"usage: {payload['usage']}"
+    return f"usage: {payload['usage']} estimated: {payload['estimated_usd']}"
+
+
+def _doctor_text(view: dict[str, object]) -> str:
+    return (
+        f"instance: {view['instance']}\n"
+        f"config: {view['config']}\n"
+        f"secret: {view['secret']}\n"
+        f"grants: {view['grants']}\n"
+        f"setup: {view['setup']}\n"
+    )
+
+
+def _dirs(args: argparse.Namespace) -> tuple[Path, Path]:
+    state = state_dir() if args.state_dir is None else args.state_dir
+    config = config_dir() if args.config_dir is None else args.config_dir
+    return state, config
+
+
+def _missing(state: Path) -> bool:
+    if _file_ready(identity_path(state)):
+        return False
+    print("missing instance: run edi init", file=sys.stderr)
+    return True
+
+
+def _configured(state: Path, config: Path) -> bool:
+    return _file_ready(identity_path(state)) and _file_ready(config_path(config))
+
+
+def _file_ready(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
+
+
+def _emit(state: Path, text: str, as_json: bool, payload: Mapping[str, object]) -> None:
+    if as_json:
+        body = canonical_bytes(payload).decode("utf-8") + "\n"
+    else:
+        body = text
+    sys.stdout.write(mask_text(body, stored_secret(state)))
+
+
+def _fail(state: Path, message: str) -> int:
+    print(mask_text(message, stored_secret(state)), file=sys.stderr)
+    return 1
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)

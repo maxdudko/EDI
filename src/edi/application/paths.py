@@ -34,6 +34,15 @@ def state_dir(
     return _located("EDI_STATE_DIR", "XDG_DATA_HOME", ".local/share", environ, home)
 
 
+def migration_dir() -> Path:
+    """Return the repository migrations directory. This does not create it."""
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "migrations"
+        if (candidate / "0002_trusted_state.sql").is_file():
+            return candidate
+    raise LayoutError(Path("migrations"), "migrations directory is missing")
+
+
 def config_dir(
     environ: Mapping[str, str] | None = None, *, home: Path | None = None
 ) -> Path:

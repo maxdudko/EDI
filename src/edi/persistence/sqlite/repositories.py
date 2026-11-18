@@ -174,25 +174,22 @@ class PermissionRepository:
         ).fetchone()
         if row is None:
             raise PersistenceError("grant is missing")
-        try:
-            actions = json.loads(str(row[4]))
-        except json.JSONDecodeError as exc:
-            raise PersistenceError("grant actions are unreadable") from exc
-        try:
-            grant = PermissionGrant.model_validate(
-                {
-                    "schema_version": 1,
-                    "id": row[0],
-                    "subject": row[2],
-                    "resource_scope": row[3],
-                    "actions": actions,
-                    "expires_at": row[5],
-                    "revoked_at": row[6],
-                }
-            )
-        except ValidationError as exc:
-            raise PersistenceError("grant row is not a valid grant") from exc
-        return StoredGrant(grant, str(row[1]))
+        return _stored_grant(row)
+
+    def list_for_instance(
+        self, connection: sqlite3.Connection, instance_id: str
+    ) -> tuple[StoredGrant, ...]:
+        rows = connection.execute(
+            """
+            SELECT id, edi_instance_id, subject, resource_scope, actions,
+                   expires_at, revoked_at
+            FROM permission_grants
+            WHERE edi_instance_id = ?
+            ORDER BY rowid
+            """,
+            (instance_id,),
+        ).fetchall()
+        return tuple(_stored_grant(row) for row in rows)
 
 
 class WorkspaceBindingRepository:
@@ -546,6 +543,28 @@ def reconcile_tasks(
         )
         changed.append(stored)
     return tuple(changed)
+
+
+def _stored_grant(row: tuple[object, ...]) -> StoredGrant:
+    try:
+        actions = json.loads(str(row[4]))
+    except json.JSONDecodeError as exc:
+        raise PersistenceError("grant actions are unreadable") from exc
+    try:
+        grant = PermissionGrant.model_validate(
+            {
+                "schema_version": 1,
+                "id": row[0],
+                "subject": row[2],
+                "resource_scope": row[3],
+                "actions": actions,
+                "expires_at": row[5],
+                "revoked_at": row[6],
+            }
+        )
+    except ValidationError as exc:
+        raise PersistenceError("grant row is not a valid grant") from exc
+    return StoredGrant(grant, str(row[1]))
 
 
 def _stored_task(row: tuple[object, ...]) -> StoredTask:

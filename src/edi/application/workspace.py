@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import NoReturn
+from typing import Literal, NoReturn
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -71,6 +72,38 @@ def create_workspace_grant(
         )
         WorkspaceBindingRepository().insert(state.connection, binding)
     return grant
+
+
+def grant_workspace(
+    state: TrustedState,
+    relative: str,
+    actions: Sequence[str],
+    *,
+    cwd: Path,
+    now: datetime,
+) -> PermissionGrant:
+    """Grant the typed relative directory. The scope is that path, not a parent."""
+    return create_workspace_grant(
+        state, cwd / relative, relative, actions, actor="operator", now=now
+    )
+
+
+@dataclass(frozen=True)
+class GrantView:
+    """One grant and its explicit permission state."""
+
+    grant: PermissionGrant
+    state: Literal["active", "revoked", "expired"]
+
+
+def list_workspace_grants(
+    state: TrustedState, *, now: datetime
+) -> tuple[GrantView, ...]:
+    """List grants for the bound instance. Revoked wins over expired."""
+    stored = state.permissions.list_for_instance(state.connection, state.identity.id)
+    return tuple(
+        GrantView(item.grant, _grant_state(item.grant, now)) for item in stored
+    )
 
 
 def revoke_workspace_grant(
@@ -153,6 +186,16 @@ def commit_workspace(
         },
     )
     return receipt
+
+
+def _grant_state(
+    grant: PermissionGrant, now: datetime
+) -> Literal["active", "revoked", "expired"]:
+    if grant.revoked_at is not None:
+        return "revoked"
+    if grant.expires_at is not None and grant.expires_at <= now:
+        return "expired"
+    return "active"
 
 
 def _authority(state: TrustedState) -> BoundWorkspace:

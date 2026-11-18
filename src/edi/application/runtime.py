@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, cast
@@ -63,6 +65,71 @@ def workspace_host(
 ) -> ToolHost:
     """Bind the two registered tools to the live workspace grant."""
     return _WorkspaceHost(state, grant_id, stage_root, now, task_id)
+
+
+@dataclass(frozen=True)
+class StructuredRun:
+    """The task id and the host result of one structured-data run."""
+
+    task_id: str
+    result: LoopResult
+
+
+class _StructuredProposal:
+    """Host proposals for one file. The model does not choose the tool."""
+
+    def __init__(self, relative: str) -> None:
+        self._steps = (
+            '{"tool":"workspace.list","arguments":{}}',
+            json.dumps(
+                {"tool": "structured.summarize", "arguments": {"path": relative}}
+            ),
+        )
+
+    def propose(self, step: int) -> str:
+        return self._steps[step]
+
+
+def run_structured_task(
+    state: TrustedState,
+    grant_id: str,
+    request: str,
+    relative: str,
+    *,
+    cancel: bool,
+    now: datetime,
+) -> StructuredRun:
+    """Run list and summarize for one relative file, or stop when cancelled."""
+    task = create_task(state, grant_id, request, now=now)
+    result = run_task(
+        state,
+        task.id,
+        _StructuredProposal(relative),
+        workspace_host(
+            state, grant_id, state.state_dir / "stage" / task.id, now, task.id
+        ),
+        OperatorCancel(requested=cancel),
+        started_at=now,
+        clock=lambda: now,
+    )
+    return StructuredRun(task.id, result)
+
+
+def cancel_task(state: TrustedState, task_id: str, *, now: datetime) -> StoredTask:
+    """Cancel a created task. Interrupted and finished tasks keep their status."""
+    current = state.tasks.get(state.connection, task_id)
+    if current.task.edi_instance_id != state.identity.id:
+        raise PersistenceError("task instance does not match the bound instance")
+    if current.task.status is TaskStatus.created:
+        begin_task(state, task_id, now=now)
+        return set_task_status(
+            state, task_id, TaskStatus.cancelled, "operator", now=now
+        )
+    if current.task.status is TaskStatus.running:
+        return set_task_status(
+            state, task_id, TaskStatus.cancelled, "operator", now=now
+        )
+    return current
 
 
 def run_task(

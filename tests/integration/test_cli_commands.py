@@ -1,0 +1,242 @@
+"""CLI commands call application services and stay offline."""
+
+from __future__ import annotations
+
+import os
+import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from edi.application.runtime import begin_task, create_task
+from edi.application.secrets import install_secret
+from edi.application.state import open_state
+from edi.application.workspace import list_workspace_grants
+from edi.cli.main import main
+
+ROOT = Path(__file__).resolve().parents[2]
+MIGRATIONS = ROOT / "migrations"
+RECORDS = ROOT / "tests" / "fixtures" / "agent" / "records.jsonl"
+FIXTURES = ROOT / "tests" / "fixtures" / "cli"
+NOW = datetime(2026, 11, 16, 12, tzinfo=UTC)
+MARKER = "local-provider-fixture"
+
+
+def test_doctor_on_an_empty_directory_names_init(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _err = _run(tmp_path, ["doctor"], capsys)
+    assert code == 0
+    assert out == (FIXTURES / "doctor_missing.txt").read_text(encoding="utf-8")
+    assert not (tmp_path / "state" / "identity.json").exists()
+
+
+def test_shell_flag_and_symlink_do_not_grant(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    code, _out, _err = _run(tmp_path, ["init"], capsys)
+    assert code == 0
+    before = _grant_count(tmp_path)
+    code, _out, _err = _run(
+        tmp_path, ["workspace", "grant", "workspace/logs", "--shell"], capsys
+    )
+    assert code == 2
+    assert _grant_count(tmp_path) == before
+    linked = tmp_path / "workspace"
+    linked.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (linked / "logs").symlink_to(outside)
+    code, _out, err = _run(
+        tmp_path, ["workspace", "grant", "workspace/logs", "--read"], capsys
+    )
+    assert code == 1
+    assert "outside_grant" in err
+    assert _grant_count(tmp_path) == before
+    code, _out, err = _run(
+        tmp_path, ["workspace", "grant", "/tmp/edi-outside", "--read"], capsys
+    )
+    assert code == 1
+    assert "outside_grant" in err
+    assert _grant_count(tmp_path) == before
+
+
+def test_structured_task_and_redacted_inspection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    state = tmp_path / "state"
+    assert _run(tmp_path, ["init"], capsys)[0] == 0
+    install_secret(state, MARKER)
+    root = tmp_path / "workspace" / "logs"
+    root.mkdir(parents=True)
+    shutil.copy(RECORDS, root / "records.jsonl")
+    code, granted, _err = _run(
+        tmp_path,
+        ["workspace", "grant", "workspace/logs", "--read", "--stage-input"],
+        capsys,
+    )
+    assert code == 0
+    assert "state: active" in granted
+    grant_id = _value(granted, "grant_id")
+    code, ran, _err = _run(
+        tmp_path,
+        [
+            "task",
+            "run",
+            f"Summarize {MARKER}",
+            "--grant",
+            grant_id,
+            "--file",
+            "records.jsonl",
+        ],
+        capsys,
+    )
+    assert code == 0
+    _assert_lines(ran, FIXTURES / "task_succeeded.txt")
+    assert MARKER not in ran
+    assert "beta-record" not in ran
+    task_id = _value(ran, "task_id")
+    code, shown, _err = _run(tmp_path, ["task", "show", task_id], capsys)
+    assert code == 0
+    _assert_lines(shown, FIXTURES / "task_show.txt")
+    assert MARKER not in shown
+    assert "beta-record" not in shown
+    code, audited, _err = _run(tmp_path, ["audit", task_id, "--json"], capsys)
+    assert code == 0
+    assert audited == (FIXTURES / "audit.json").read_text(encoding="utf-8")
+    assert MARKER not in audited
+    assert "beta-record" not in audited
+    code, listed, _err = _run(tmp_path, ["task", "list"], capsys)
+    assert code == 0
+    assert task_id in listed
+    assert "status: succeeded" in listed
+    assert MARKER not in listed
+    code, configured, _err = _run(tmp_path, ["config"], capsys)
+    assert code == 0
+    assert "permission_refs:" in configured
+    assert MARKER not in configured
+    missing = _run(tmp_path / "empty", ["task", "list"], capsys)
+    assert missing[0] == 1
+    assert missing[2] == "missing instance: run edi init\n"
+
+
+def test_cancel_does_not_ask_the_proposal_source(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    state = tmp_path / "state"
+    assert _run(tmp_path, ["init"], capsys)[0] == 0
+    root = tmp_path / "workspace" / "logs"
+    root.mkdir(parents=True)
+    shutil.copy(RECORDS, root / "records.jsonl")
+    code, granted, _err = _run(
+        tmp_path,
+        ["workspace", "grant", "workspace/logs", "--read", "--stage-input"],
+        capsys,
+    )
+    assert code == 0
+    grant_id = _value(granted, "grant_id")
+    code, ran, _err = _run(
+        tmp_path,
+        [
+            "task",
+            "run",
+            "Summarize records",
+            "--grant",
+            grant_id,
+            "--file",
+            "records.jsonl",
+            "--cancel",
+        ],
+        capsys,
+    )
+    assert code == 0
+    assert "status: cancelled" in ran
+    assert "records: none" in ran
+    assert "records: 2" not in ran
+    assert "beta-record" not in ran
+    task_id = _value(ran, "task_id")
+    opened = open_state(state, tmp_path / "config", MIGRATIONS, now=NOW)
+    try:
+        assert opened.executions.list_for_task(opened.connection, task_id) == ()
+    finally:
+        opened.close()
+
+
+def test_cancel_command_stops_a_created_task_and_keeps_interrupted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    state = tmp_path / "state"
+    config = tmp_path / "config"
+    assert _run(tmp_path, ["init"], capsys)[0] == 0
+    root = tmp_path / "workspace" / "logs"
+    root.mkdir(parents=True)
+    code, granted, _err = _run(
+        tmp_path, ["workspace", "grant", "workspace/logs", "--read"], capsys
+    )
+    assert code == 0
+    opened = open_state(state, config, MIGRATIONS, now=NOW)
+    try:
+        created = create_task(
+            opened, _value(granted, "grant_id"), "Leave created", now=NOW
+        )
+        running = create_task(
+            opened, created.workspace_grant_id, "Leave running", now=NOW
+        )
+        begin_task(opened, running.id, now=NOW)
+    finally:
+        opened.close()
+    code, cancelled, _err = _run(tmp_path, ["task", "cancel", created.id], capsys)
+    assert code == 0
+    assert "status: cancelled" in cancelled
+    assert _run(tmp_path, ["task", "list"], capsys)[0] == 0
+    code, interrupted, _err = _run(tmp_path, ["task", "cancel", running.id], capsys)
+    assert code == 0
+    assert "status: interrupted" in interrupted
+    assert "status: cancelled" not in interrupted
+
+
+def _run(
+    tmp_path: Path, argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> tuple[int, str, str]:
+    code = main(
+        [
+            *argv,
+            "--state-dir",
+            os.fspath(tmp_path / "state"),
+            "--config-dir",
+            os.fspath(tmp_path / "config"),
+        ]
+    )
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def _grant_count(tmp_path: Path) -> int:
+    opened = open_state(tmp_path / "state", tmp_path / "config", MIGRATIONS, now=NOW)
+    try:
+        return len(list_workspace_grants(opened, now=NOW))
+    finally:
+        opened.close()
+
+
+def _value(text: str, name: str) -> str:
+    prefix = f"{name}: "
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix) :]
+    raise AssertionError(name)
+
+
+def _assert_lines(text: str, fixture: Path) -> None:
+    expected = fixture.read_text(encoding="utf-8").splitlines()
+    lines = text.splitlines()
+    index = 0
+    for line in lines:
+        if index < len(expected) and line == expected[index]:
+            index += 1
+    assert index == len(expected)
