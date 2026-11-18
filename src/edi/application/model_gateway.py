@@ -36,6 +36,7 @@ def call_model(
     now: datetime,
     started_at: datetime,
     step: int,
+    task_id: str | None = None,
 ) -> ModelResult:
     """Load the live grant, call the gateway, and store a redacted receipt."""
     stored = state.permissions.get(state.connection, grant_id)
@@ -57,9 +58,9 @@ def call_model(
             step=step,
         )
     except ModelError as exc:
-        _audit(state, grant_id, exc.receipt, now, secret)
+        _audit(state, grant_id, exc.receipt, now, secret, task_id)
         raise
-    _audit(state, grant_id, result.receipt, now, secret)
+    _audit(state, grant_id, result.receipt, now, secret, task_id)
     return result
 
 
@@ -69,6 +70,7 @@ def _audit(
     receipt: ModelReceipt,
     now: datetime,
     secret: str,
+    task_id: str | None,
 ) -> None:
     evidence: dict[str, str | int] = {
         "estimated_usd": redact(receipt.estimated_usd, secret),
@@ -89,7 +91,7 @@ def _audit(
         action="model.call",
         target=grant_id,
         event_time=now,
-        task_id=None,
+        task_id=task_id,
         evidence=canonical_bytes(evidence).decode("utf-8"),
     )
     with transaction(state.connection):

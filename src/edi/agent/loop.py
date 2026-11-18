@@ -54,7 +54,7 @@ def run_loop(
     source: ProposalSource,
     host: ToolHost,
     cancel: OperatorCancel,
-    record: Callable[[int, Observation], None],
+    record: Callable[[int, Observation, int], None],
     *,
     started_at: datetime,
     clock: Callable[[], datetime],
@@ -68,9 +68,11 @@ def run_loop(
         status = host_stop(step, started_at, clock(), cancel.requested)
         if status is not None:
             return LoopResult(status, calls, None, False, names, records)
+        started = clock()
         observation = dispatch(source.propose(step), host)
+        duration_ms = _duration_ms(started, clock())
         calls += 1
-        record(step, observation)
+        record(step, observation, duration_ms)
         step += 1
         if observation.tool == "workspace.list" and observation.code == "ok":
             names = observation.names
@@ -92,3 +94,10 @@ def run_loop(
 
 def _classified(code: str) -> Classified:
     return classify_observation(code)
+
+
+def _duration_ms(started: datetime, finished: datetime) -> int:
+    elapsed = int((finished - started).total_seconds() * 1000)
+    if elapsed < 0:
+        return 0
+    return elapsed

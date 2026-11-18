@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from edi.audit.redact import PayloadRefusal, refuse_payload
 from edi.domain.canonical import canonical_bytes
 from edi.domain.models import (
     AuditEvent,
@@ -27,6 +28,9 @@ from edi.domain.transitions import transition_task
 from edi.persistence.sqlite.store import PersistenceError
 
 _OPEN = (TaskStatus.created.value, TaskStatus.running.value)
+_AUDIT_COLUMNS = (
+    "id, edi_instance_id, actor, action, target, event_time, task_id, evidence"
+)
 
 
 @dataclass(frozen=True)
@@ -266,21 +270,50 @@ class TaskRepository:
         ).fetchone()
         if row is None:
             raise PersistenceError("task is missing")
-        try:
-            task = Task.model_validate(
-                {
-                    "schema_version": 1,
-                    "id": row[0],
-                    "edi_instance_id": row[1],
-                    "request": row[2],
-                    "status": row[3],
-                    "workspace_grant_id": row[4],
-                    "created_at": row[5],
-                }
-            )
-        except ValidationError as exc:
-            raise PersistenceError("task row is not a valid task") from exc
-        return StoredTask(task, _parse_stamp(str(row[6])))
+        return _stored_task(row)
+
+    def page(
+        self,
+        connection: sqlite3.Connection,
+        instance_id: str,
+        *,
+        limit: int,
+        after_id: str | None,
+    ) -> tuple[StoredTask, ...]:
+        if after_id is None:
+            rows = connection.execute(
+                """
+                SELECT id, edi_instance_id, request, status, workspace_grant_id,
+                       created_at, updated_at
+                FROM tasks
+                WHERE edi_instance_id = ?
+                ORDER BY rowid
+                LIMIT ?
+                """,
+                (instance_id, limit),
+            ).fetchall()
+        else:
+            anchor = connection.execute(
+                """
+                SELECT rowid FROM tasks
+                WHERE id = ? AND edi_instance_id = ?
+                """,
+                (after_id, instance_id),
+            ).fetchone()
+            if anchor is None:
+                raise PersistenceError("task cursor is unknown")
+            rows = connection.execute(
+                """
+                SELECT id, edi_instance_id, request, status, workspace_grant_id,
+                       created_at, updated_at
+                FROM tasks
+                WHERE edi_instance_id = ? AND rowid > ?
+                ORDER BY rowid
+                LIMIT ?
+                """,
+                (instance_id, int(anchor[0]), limit),
+            ).fetchall()
+        return tuple(_stored_task(row) for row in rows)
 
     def update_status(
         self,
@@ -374,6 +407,10 @@ class AuditRepository:
         *,
         secret: str | None = None,
     ) -> None:
+        try:
+            refuse_payload(event.evidence)
+        except PayloadRefusal as exc:
+            raise PersistenceError("audit evidence contains a payload") from exc
         _reject_secret(event, secret)
         connection.execute(
             """
@@ -405,6 +442,61 @@ class AuditRepository:
             """,
             (task_id,),
         ).fetchall()
+        return tuple(_audit(row) for row in rows)
+
+    def ordered_for_task(
+        self, connection: sqlite3.Connection, task_id: str
+    ) -> tuple[AuditEvent, ...]:
+        rows = connection.execute(
+            f"""
+            SELECT {_AUDIT_COLUMNS}
+            FROM audit_events
+            WHERE task_id = ?
+            ORDER BY rowid
+            """,
+            (task_id,),
+        ).fetchall()
+        return tuple(_audit(row) for row in rows)
+
+    def page_for_task(
+        self,
+        connection: sqlite3.Connection,
+        task_id: str,
+        *,
+        limit: int,
+        after_id: str | None,
+    ) -> tuple[AuditEvent, ...]:
+        if after_id is None:
+            rows = connection.execute(
+                f"""
+                SELECT {_AUDIT_COLUMNS}
+                FROM audit_events
+                WHERE task_id = ?
+                ORDER BY rowid
+                LIMIT ?
+                """,
+                (task_id, limit),
+            ).fetchall()
+        else:
+            anchor = connection.execute(
+                """
+                SELECT rowid FROM audit_events
+                WHERE id = ? AND task_id = ?
+                """,
+                (after_id, task_id),
+            ).fetchone()
+            if anchor is None:
+                raise PersistenceError("audit cursor is unknown")
+            rows = connection.execute(
+                f"""
+                SELECT {_AUDIT_COLUMNS}
+                FROM audit_events
+                WHERE task_id = ? AND rowid > ?
+                ORDER BY rowid
+                LIMIT ?
+                """,
+                (task_id, int(anchor[0]), limit),
+            ).fetchall()
         return tuple(_audit(row) for row in rows)
 
 
@@ -454,6 +546,24 @@ def reconcile_tasks(
         )
         changed.append(stored)
     return tuple(changed)
+
+
+def _stored_task(row: tuple[object, ...]) -> StoredTask:
+    try:
+        task = Task.model_validate(
+            {
+                "schema_version": 1,
+                "id": row[0],
+                "edi_instance_id": row[1],
+                "request": row[2],
+                "status": row[3],
+                "workspace_grant_id": row[4],
+                "created_at": row[5],
+            }
+        )
+    except ValidationError as exc:
+        raise PersistenceError("task row is not a valid task") from exc
+    return StoredTask(task, _parse_stamp(str(row[6])))
 
 
 def _audit(row: tuple[object, ...]) -> AuditEvent:

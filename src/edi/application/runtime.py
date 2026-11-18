@@ -55,10 +55,14 @@ def begin_task(state: TrustedState, task_id: str, *, now: datetime) -> StoredTas
 
 
 def workspace_host(
-    state: TrustedState, grant_id: str, stage_root: Path, now: datetime
+    state: TrustedState,
+    grant_id: str,
+    stage_root: Path,
+    now: datetime,
+    task_id: str | None = None,
 ) -> ToolHost:
     """Bind the two registered tools to the live workspace grant."""
-    return _WorkspaceHost(state, grant_id, stage_root, now)
+    return _WorkspaceHost(state, grant_id, stage_root, now, task_id)
 
 
 def run_task(
@@ -74,7 +78,7 @@ def run_task(
     """Run until the host stops, then store the outcome. No evolution row is written."""
     begin_task(state, task_id, now=clock())
 
-    def record(step: int, observation: Observation) -> None:
+    def record(step: int, observation: Observation, duration_ms: int) -> None:
         execution = Execution(
             schema_version=1,
             id=str(uuid4()),
@@ -82,9 +86,20 @@ def run_task(
             step=step,
             tool_digest=observation.digest,
             outcome=observation.code,
+            duration_ms=duration_ms,
         )
+        evidence: dict[str, str | int] = {
+            "decision": observation.code,
+            "duration_ms": duration_ms,
+            "tool": observation.tool,
+        }
         with transaction(state.connection):
             state.executions.insert(state.connection, execution)
+            state.audit.append(
+                state.connection,
+                _event(state, "task.step", "application", task_id, clock(), evidence),
+                secret=stored_secret(state.state_dir),
+            )
 
     result = run_loop(source, host, cancel, record, started_at=started_at, clock=clock)
     _finish(state, task_id, result, clock())
@@ -116,22 +131,41 @@ def _finish(
 
 class _WorkspaceHost:
     def __init__(
-        self, state: TrustedState, grant_id: str, stage_root: Path, now: datetime
+        self,
+        state: TrustedState,
+        grant_id: str,
+        stage_root: Path,
+        now: datetime,
+        task_id: str | None,
     ) -> None:
         self._state = state
         self._grant_id = grant_id
         self._stage_root = stage_root
         self._now = now
+        self._task_id = task_id
         self._count = 0
 
     def list_names(self, relative: str) -> tuple[str, ...]:
-        return list_workspace(self._state, self._grant_id, relative, now=self._now)
+        return list_workspace(
+            self._state,
+            self._grant_id,
+            relative,
+            now=self._now,
+            task_id=self._task_id,
+        )
 
     def read_staged(self, relative: str) -> str:
         self._count += 1
         dest = self._stage_root / str(self._count)
         dest.mkdir(parents=True)
-        stage_workspace(self._state, self._grant_id, [relative], dest, now=self._now)
+        stage_workspace(
+            self._state,
+            self._grant_id,
+            [relative],
+            dest,
+            now=self._now,
+            task_id=self._task_id,
+        )
         target = dest / relative
         if ".." in Path(relative).parts or not target.is_relative_to(dest):
             raise OSError("staged path left the stage directory")
@@ -144,7 +178,7 @@ def _event(
     actor: str,
     target: str,
     when: datetime,
-    evidence: Mapping[str, str | bool],
+    evidence: Mapping[str, str | bool | int],
 ) -> AuditEvent:
     return AuditEvent(
         schema_version=1,

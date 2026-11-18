@@ -1,0 +1,237 @@
+"""Project stored events into a redacted trace. This module does not write."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+from edi.domain.canonical import canonical_bytes
+from edi.domain.models import AuditEvent
+from edi.model_gateway.smoke import redact
+
+_STEP = ("decision", "duration_ms", "tool")
+_MODEL = (
+    "estimated_usd",
+    "input_tokens",
+    "model_id",
+    "outcome",
+    "output_tokens",
+    "provider",
+    "usage_status",
+)
+_DECISION = {
+    "model.call": "usage_status",
+    "task.created": "status",
+    "task.interrupted": "to",
+    "task.outcome": "status",
+    "task.status": "to",
+    "task.step": "decision",
+    "workspace.commit": "digest",
+    "workspace.denied": "reason",
+}
+
+
+@dataclass(frozen=True)
+class StepView:
+    """One host tool step. The names and file text are not included."""
+
+    tool: str
+    decision: str
+    duration_ms: int
+
+
+@dataclass(frozen=True)
+class ModelView:
+    """One model receipt. Unknown usage stays the status string."""
+
+    provider: str
+    model_id: str
+    usage_status: str
+    estimated_usd: str
+    outcome: str
+    input_tokens: int
+    output_tokens: int
+
+
+@dataclass(frozen=True)
+class TaskTrace:
+    """Focused read of one task. Strings are redacted."""
+
+    instance_id: str
+    task_id: str
+    request: str
+    status: str
+    classification: str
+    authorizes_skill: bool
+    denial_reason: str
+    steps: tuple[StepView, ...]
+    model_calls: tuple[ModelView, ...]
+
+
+@dataclass(frozen=True)
+class EventView:
+    """One paged audit row. The decision is a short code, not a payload."""
+
+    event_id: str
+    action: str
+    actor: str
+    decision: str
+
+
+def project_trace(
+    instance_id: str,
+    task_id: str,
+    request: str,
+    status: str,
+    events: Sequence[AuditEvent],
+    *,
+    secret: str,
+) -> TaskTrace:
+    """Rebuild the trusted decisions from events ordered by insertion."""
+    classification = "none"
+    authorizes = False
+    denial = ""
+    fallback = ""
+    steps: list[StepView] = []
+    calls: list[ModelView] = []
+    for event in events:
+        copied = _known(event, secret)
+        if event.action == "task.outcome":
+            classification = _text(copied, "classification", "none")
+            authorizes = copied.get("authorizes_skill") is True
+        elif event.action == "workspace.denied":
+            denial = _text(copied, "reason", "")
+        elif event.action == "task.step":
+            decision = _text(copied, "decision", "")
+            if decision != "ok":
+                fallback = decision
+            steps.append(
+                StepView(
+                    _text(copied, "tool", ""),
+                    decision,
+                    _whole(copied.get("duration_ms")),
+                )
+            )
+        elif event.action == "model.call":
+            calls.append(
+                ModelView(
+                    _text(copied, "provider", ""),
+                    _text(copied, "model_id", ""),
+                    _text(copied, "usage_status", ""),
+                    _text(copied, "estimated_usd", ""),
+                    _text(copied, "outcome", ""),
+                    _whole(copied.get("input_tokens")),
+                    _whole(copied.get("output_tokens")),
+                )
+            )
+    if denial == "":
+        denial = fallback
+    return TaskTrace(
+        instance_id,
+        task_id,
+        redact(request, secret),
+        status,
+        classification,
+        authorizes,
+        denial,
+        tuple(steps),
+        tuple(calls),
+    )
+
+
+def project_event(event: AuditEvent, *, secret: str) -> EventView:
+    """Copy the decision for one event and drop every other evidence key."""
+    copied = _known(event, secret)
+    key = _DECISION.get(event.action, "")
+    decision = _text(copied, key, "") if key != "" else ""
+    return EventView(event.id, event.action, event.actor, decision)
+
+
+def render_trace(trace: TaskTrace) -> str:
+    """Canonical JSON of the public trace. File bytes are not part of it."""
+    payload: dict[str, object] = {
+        "authorizes_skill": trace.authorizes_skill,
+        "classification": trace.classification,
+        "denial_reason": trace.denial_reason,
+        "instance_id": trace.instance_id,
+        "model_calls": [
+            {
+                "estimated_usd": item.estimated_usd,
+                "input_tokens": item.input_tokens,
+                "model_id": item.model_id,
+                "outcome": item.outcome,
+                "output_tokens": item.output_tokens,
+                "provider": item.provider,
+                "usage_status": item.usage_status,
+            }
+            for item in trace.model_calls
+        ],
+        "request": trace.request,
+        "status": trace.status,
+        "steps": [
+            {
+                "decision": step.decision,
+                "duration_ms": step.duration_ms,
+                "tool": step.tool,
+            }
+            for step in trace.steps
+        ],
+        "task_id": trace.task_id,
+    }
+    return canonical_bytes(payload).decode("utf-8")
+
+
+def _known(event: AuditEvent, secret: str) -> dict[str, object]:
+    try:
+        parsed = json.loads(event.evidence)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    allowed = _allowed(event.action)
+    copied: dict[str, object] = {}
+    for key, value in parsed.items():
+        if key not in allowed or not isinstance(key, str):
+            continue
+        copied[key] = _redacted(value, secret)
+    return copied
+
+
+def _allowed(action: str) -> frozenset[str]:
+    if action == "task.step":
+        return frozenset(_STEP)
+    if action == "model.call":
+        return frozenset(_MODEL)
+    if action == "task.outcome":
+        return frozenset({"authorizes_skill", "classification", "status"})
+    if action == "workspace.denied":
+        return frozenset({"reason"})
+    if action in {"task.status", "task.interrupted"}:
+        return frozenset({"from", "to"})
+    if action == "task.created":
+        return frozenset({"status"})
+    if action == "workspace.commit":
+        return frozenset({"byte_count", "digest", "relative"})
+    return frozenset()
+
+
+def _redacted(value: object, secret: str) -> object:
+    if isinstance(value, str):
+        return redact(value, secret)
+    if isinstance(value, (bool, int)):
+        return value
+    return ""
+
+
+def _text(copied: Mapping[str, object], key: str, default: str) -> str:
+    value = copied.get(key, default)
+    if isinstance(value, str):
+        return value
+    return default
+
+
+def _whole(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value

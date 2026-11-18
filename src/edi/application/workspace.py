@@ -87,12 +87,13 @@ def list_workspace(
     relative: str = "",
     *,
     now: datetime,
+    task_id: str | None = None,
 ) -> tuple[str, ...]:
     """List the bound directory and record a denial without the absolute path."""
     try:
         return list_allowed(_authority(state), grant_id, relative, now=now)
     except WorkspaceDenied as exc:
-        _deny(state, grant_id, exc, now)
+        _deny(state, grant_id, exc, now, task_id)
 
 
 def stage_workspace(
@@ -102,6 +103,7 @@ def stage_workspace(
     stage_dir: Path,
     *,
     now: datetime,
+    task_id: str | None = None,
 ) -> tuple[str, ...]:
     """Stage in-scope files. A denial leaves the stage directory unused."""
     try:
@@ -113,7 +115,7 @@ def stage_workspace(
             now=now,
         )
     except WorkspaceDenied as exc:
-        _deny(state, grant_id, exc, now)
+        _deny(state, grant_id, exc, now, task_id)
 
 
 def commit_workspace(
@@ -124,6 +126,7 @@ def commit_workspace(
     relative_dest: str,
     *,
     now: datetime,
+    task_id: str | None = None,
 ) -> CommitReceipt:
     """Commit one scratch file and record the receipt without its bytes."""
     try:
@@ -136,12 +139,13 @@ def commit_workspace(
             now=now,
         )
     except WorkspaceDenied as exc:
-        _deny(state, grant_id, exc, now)
+        _deny(state, grant_id, exc, now, task_id)
     _append(
         state,
         action="workspace.commit",
         target=receipt.grant_id,
         when=receipt.committed_at,
+        task_id=task_id,
         evidence={
             "byte_count": receipt.byte_count,
             "digest": receipt.digest,
@@ -210,12 +214,14 @@ def _deny(
     grant_id: str | None,
     exc: WorkspaceDenied,
     now: datetime,
+    task_id: str | None = None,
 ) -> NoReturn:
     _append(
         state,
         action="workspace.denied",
         target=grant_id or state.identity.id,
         when=now,
+        task_id=task_id,
         evidence={
             "reason": exc.reason,
             "relative": _audit_relative(exc.relative),
@@ -231,6 +237,7 @@ def _append(
     target: str,
     when: datetime,
     evidence: dict[str, str | int],
+    task_id: str | None = None,
 ) -> None:
     event = AuditEvent(
         schema_version=1,
@@ -240,7 +247,7 @@ def _append(
         action=action,
         target=target,
         event_time=when,
-        task_id=None,
+        task_id=task_id,
         evidence=canonical_bytes(evidence).decode("utf-8"),
     )
     with transaction(state.connection):

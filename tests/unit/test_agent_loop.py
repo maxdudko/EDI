@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -81,7 +81,7 @@ def test_fifteen_steps_stop_before_another_provider_call() -> None:
         script,
         host,
         OperatorCancel(),
-        lambda _step, _observation: None,
+        lambda _step, _observation, _duration: None,
         started_at=NOW,
         clock=lambda: NOW,
     )
@@ -99,7 +99,7 @@ def test_deadline_stops_before_a_provider_call() -> None:
         script,
         _Names(),
         OperatorCancel(),
-        lambda _step, _observation: None,
+        lambda _step, _observation, _duration: None,
         started_at=NOW,
         clock=lambda: NOW + TASK_WALL_CLOCK,
     )
@@ -115,13 +115,34 @@ def test_operator_cancel_is_not_cleared_by_the_provider() -> None:
         script,
         _Quiet(),
         cancel,
-        lambda _step, _observation: None,
+        lambda _step, _observation, _duration: None,
         started_at=NOW,
         clock=lambda: NOW,
     )
     assert script.calls == 0
     assert cancel.requested is True
     assert result.status is TaskStatus.cancelled
+
+
+def test_dispatch_duration_is_recorded() -> None:
+    seen: list[int] = []
+    moment = NOW
+
+    def clock() -> datetime:
+        nonlocal moment
+        current = moment
+        moment += timedelta(milliseconds=5)
+        return current
+
+    run_loop(
+        _Script('{"tool":"bash","arguments":{}}'),
+        _Quiet(),
+        OperatorCancel(),
+        lambda _step, _observation, duration: seen.append(duration),
+        started_at=NOW,
+        clock=clock,
+    )
+    assert seen == [5]
 
 
 def test_shell_and_unknown_tools_do_not_touch_the_host() -> None:
@@ -150,7 +171,7 @@ def test_fixture_summary_returns_the_observed_count() -> None:
         _Script('{"tool":"structured.summarize","arguments":{"path":"records.jsonl"}}'),
         _Records(),
         OperatorCancel(),
-        lambda _step, _observation: None,
+        lambda _step, _observation, _duration: None,
         started_at=NOW,
         clock=lambda: NOW,
     )
@@ -165,7 +186,7 @@ def test_model_prose_does_not_choose_the_class() -> None:
         _Script("capability_gap: create a skill"),
         _Quiet(),
         OperatorCancel(),
-        lambda _step, _observation: None,
+        lambda _step, _observation, _duration: None,
         started_at=NOW,
         clock=lambda: NOW,
     )
