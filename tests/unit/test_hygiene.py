@@ -12,6 +12,9 @@ CANARY = Path("tests/fixtures/secret_scan/dummy_secret.txt")
 CANARY_EXCLUDE = r"tests/fixtures/secret_scan/dummy_secret\.txt"
 # Recorded content hashes and digests are SHA-256 values, not credentials.
 DIGEST_LINE = r'"(?:content_hash|[A-Za-z0-9_]*digest)"\s*:\s*"[0-9a-fA-F]{64}"'
+# Doctor and identity print these statuses. They are not credential values.
+# The INI transformer quotes that status before the keyword check.
+SECRET_STATUS_LINE = r'^secret(?:: | = ")(?:absent|present|unreadable)"?$'
 
 IGNORED = (
     "state.sqlite3",
@@ -60,7 +63,16 @@ def test_dummy_secret_fixture_is_detected() -> None:
 
 
 def test_repository_scan_has_no_findings() -> None:
-    report = _scan(["--exclude-files", CANARY_EXCLUDE, "--exclude-lines", DIGEST_LINE])
+    report = _scan(
+        [
+            "--exclude-files",
+            CANARY_EXCLUDE,
+            "--exclude-lines",
+            DIGEST_LINE,
+            "--exclude-lines",
+            SECRET_STATUS_LINE,
+        ]
+    )
     results = report["results"]
     assert results == {}
 
@@ -91,6 +103,29 @@ def test_digest_line_exclude_does_not_hide_other_hex(tmp_path: Path) -> None:
     assert isinstance(finding, dict)
     assert finding["type"] == "Hex High Entropy String"
     assert finding["line_number"] == 4
+
+
+def test_secret_status_line_exclude_does_not_hide_a_value(tmp_path: Path) -> None:
+    sample = tmp_path / "doctor.txt"
+    sample.write_text(
+        "instance: missing\nsecret: absent\npassword: hunter2hunter2\n",
+        encoding="utf-8",
+    )
+    report = _scan(
+        ["--all-files", "--exclude-lines", SECRET_STATUS_LINE, sample.name],
+        cwd=tmp_path,
+    )
+    results = report["results"]
+    assert isinstance(results, dict)
+    findings = results[sample.name]
+    assert isinstance(findings, list)
+    assert findings
+    lines = set()
+    for finding in findings:
+        assert isinstance(finding, dict)
+        assert finding["type"] == "Secret Keyword"
+        lines.add(finding["line_number"])
+    assert lines == {3}
 
 
 def test_private_runtime_paths_are_ignored_and_untracked() -> None:
