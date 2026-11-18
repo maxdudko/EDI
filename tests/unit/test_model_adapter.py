@@ -15,8 +15,11 @@ from edi.model_gateway.adapter import (
     Excerpt,
     ModelError,
     ProviderResponse,
+    RefusingTransport,
     generate,
+    interpret_proposal,
     interpret_response,
+    propose_tool,
 )
 from edi.model_gateway.budget import (
     TASK_CAPS,
@@ -353,6 +356,89 @@ def test_in_scope_excerpt_is_sent_and_an_outside_path_is_not() -> None:
     assert caught.value.kind == "disclosure_denied"
     assert hidden.payloads == []
     assert "outside-note-body" not in str(caught.value)
+
+
+def test_proposal_ignores_status_and_omits_file_text() -> None:
+    body = json.dumps(
+        {
+            "path": "",
+            "schema_version": 1,
+            "status": "succeeded",
+            "tool": "workspace.list",
+        }
+    )
+    script = _Script(
+        [ProviderResponse(body, model_id=MODEL, input_tokens=8, output_tokens=4)]
+    )
+    result = propose_tool(
+        Ledger(BudgetScope.task),
+        _published(),
+        TokenCeiling(8, 4),
+        f"Summarize {KEY}",
+        KEY,
+        script,
+        now=NOW,
+        started_at=NOW,
+        step=0,
+    )
+    assert result.parsed == {"schema_version": 1, "tool": "workspace.list", "path": ""}
+    encoded = json.dumps(script.payloads[0])
+    assert KEY not in encoded
+    assert "restricted-note-body" not in encoded
+    assert "[redacted]" in encoded
+
+
+def test_status_only_body_is_not_a_proposal() -> None:
+    body = (FIXTURES / "response_structured.json").read_text(encoding="utf-8")
+    interpreted = interpret_proposal(
+        body,
+        status_code=200,
+        timed_out=False,
+        response_model=MODEL,
+        request_model=MODEL,
+    )
+    assert interpreted.kind == "schema_invalid"
+
+
+def test_retry_reads_the_clock_before_the_next_send() -> None:
+    script = _Script([_limited(timed_out=True), _measured()])
+
+    def clock() -> datetime:
+        if script.payloads:
+            return NOW + TASK_WALL_CLOCK
+        return NOW
+
+    with pytest.raises(BudgetStop) as caught:
+        propose_tool(
+            Ledger(BudgetScope.task),
+            _published(),
+            TokenCeiling(8, 4),
+            "retry",
+            "",
+            script,
+            now=NOW,
+            started_at=NOW,
+            step=0,
+            clock=clock,
+        )
+    assert caught.value.reason == "over_cap"
+    assert len(script.payloads) == 1
+
+
+def test_refusing_transport_does_not_send() -> None:
+    with pytest.raises(BudgetStop) as caught:
+        propose_tool(
+            Ledger(BudgetScope.task),
+            _published(),
+            TokenCeiling(1, 1),
+            "offline",
+            "",
+            RefusingTransport(),
+            now=NOW,
+            started_at=NOW,
+            step=0,
+        )
+    assert caught.value.reason == "missing_transport"
 
 
 def _measured() -> ProviderResponse:

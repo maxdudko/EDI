@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
@@ -18,6 +18,7 @@ from edi.model_gateway.adapter import (
     ModelResult,
     ProviderTransport,
     generate,
+    propose_tool,
 )
 from edi.model_gateway.budget import BudgetStop, Ledger, PriceSnapshot, TokenCeiling
 from edi.model_gateway.smoke import redact
@@ -57,6 +58,48 @@ def call_model(
             now=now,
             started_at=started_at,
             step=step,
+        )
+    except ModelError as exc:
+        _audit(state, grant_id, exc.receipt, now, secret, task_id)
+        raise
+    _audit(state, grant_id, result.receipt, now, secret, task_id)
+    return result
+
+
+def propose_for_task(
+    state: TrustedState,
+    ledger: Ledger,
+    grant_id: str,
+    request: str,
+    price: PriceSnapshot | None,
+    ceiling: TokenCeiling | None,
+    transport: ProviderTransport,
+    *,
+    now: datetime,
+    started_at: datetime,
+    step: int,
+    clock: Callable[[], datetime] | None = None,
+    halt: Callable[[], bool] | None = None,
+    task_id: str | None = None,
+) -> ModelResult:
+    """Ask the gateway for one proposal and store the redacted receipt."""
+    stored = state.permissions.get(state.connection, grant_id)
+    if stored.edi_instance_id != state.identity.id:
+        raise PersistenceError("grant instance does not match the bound instance")
+    secret = stored_secret(state.state_dir) or ""
+    try:
+        result = propose_tool(
+            ledger,
+            price,
+            ceiling,
+            request,
+            secret,
+            transport,
+            now=now,
+            started_at=started_at,
+            step=step,
+            clock=clock,
+            halt=halt,
         )
     except ModelError as exc:
         _audit(state, grant_id, exc.receipt, now, secret, task_id)
@@ -115,7 +158,7 @@ def record_model_step(
         _close(state, task_id, TaskStatus.budget_exceeded, "none", now)
         return ModelStep(TaskStatus.budget_exceeded, exc.reason, "none", "")
     except ModelError as exc:
-        classification = _classification(exc.kind)
+        classification = failure_for(exc.kind)
         _close(state, task_id, TaskStatus.failed, classification.value, now)
         return ModelStep(
             TaskStatus.failed, exc.kind, classification.value, exc.receipt.usage_status
@@ -128,7 +171,8 @@ def record_model_step(
     )
 
 
-def _classification(kind: str) -> FailureClassification:
+def failure_for(kind: str) -> FailureClassification:
+    """Map a model failure. The model text does not choose the class."""
     if kind == "disclosure_denied":
         return FailureClassification.permission_denied
     return FailureClassification.environment_failure

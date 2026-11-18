@@ -1,12 +1,14 @@
 """Validated nonsecret local configuration.
 
 Unknown fields are rejected. This model has no workspace root, grant action,
-shell, network, or budget field. Budget caps stay in the evaluation plan.
+shell, network, or budget cap. Budget caps stay in the evaluation plan.
+Rates, when present, are a price snapshot. They cannot raise a cap.
 """
 
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
@@ -17,6 +19,7 @@ from edi.application.paths import read_private, write_private
 from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError
 from edi.domain.ids import EntityId, parse_entity_id
+from edi.model_gateway.budget import PriceSnapshot
 
 CONFIG_FILENAME = "config.json"
 
@@ -41,6 +44,9 @@ class LocalConfig(BaseModel):
     provider: str = ""
     model_id: str = ""
     permission_refs: list[EntityId] = Field(default_factory=list)
+    usd_per_million_input: Decimal | None = None
+    usd_per_million_output: Decimal | None = None
+    price_quoted_on: str = ""
 
     @field_validator("instance_id")
     @classmethod
@@ -54,12 +60,23 @@ class LocalConfig(BaseModel):
                 exc.code.value, "instance id is not a UUID"
             ) from None
 
-    @field_validator("provider", "model_id")
+    @field_validator("provider", "model_id", "price_quoted_on")
     @classmethod
     def model_setting_is_one_line(cls, value: str) -> str:
         if any(char in value for char in "\n\r\x00"):
             raise PydanticCustomError(
                 "invalid_permission", "model setting must be one line"
+            )
+        return value
+
+    @field_validator("usd_per_million_input", "usd_per_million_output")
+    @classmethod
+    def price_rate_is_positive(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        if not value.is_finite() or value <= 0:
+            raise PydanticCustomError(
+                "invalid_permission", "price rate must be positive"
             )
         return value
 
@@ -86,7 +103,30 @@ def config_path(directory: Path) -> Path:
 
 
 def dump_config(config: LocalConfig) -> bytes:
-    return canonical_bytes(config.model_dump(mode="json")) + b"\n"
+    payload = config.model_dump(mode="json", exclude_none=True)
+    return canonical_bytes(payload) + b"\n"
+
+
+def price_from_config(config: LocalConfig) -> PriceSnapshot | None:
+    """Return a snapshot when every rate field is present. Omitted is not zero."""
+    incoming = config.usd_per_million_input
+    outgoing = config.usd_per_million_output
+    if (
+        config.provider == ""
+        or config.model_id == ""
+        or incoming is None
+        or outgoing is None
+        or config.price_quoted_on == ""
+    ):
+        return None
+    return PriceSnapshot(
+        provider=config.provider,
+        model_id=config.model_id,
+        usd_per_million_input=incoming,
+        usd_per_million_output=outgoing,
+        quoted_on=config.price_quoted_on,
+        source="config",
+    )
 
 
 def load_config(path: Path) -> LocalConfig:

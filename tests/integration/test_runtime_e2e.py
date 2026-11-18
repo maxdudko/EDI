@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -32,6 +33,8 @@ from edi.application.workspace import (
 from edi.cli.main import main
 from edi.domain.canonical import canonical_bytes
 from edi.domain.models import AuditEvent, Execution, PermissionGrant
+from edi.model_gateway.adapter import ProviderResponse
+from edi.model_gateway.budget import PriceSnapshot, price_from_mapping
 from edi.persistence.sqlite.store import transaction
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,60 +57,25 @@ def test_workspace_report(tmp_path: Path) -> None:
     grant = _grant(state, root, NOW, None)
     observed = {
         "authorized": _view(
-            run_structured_task(
-                state,
-                grant.id,
-                "Summarize the records",
-                "records.jsonl",
-                cancel=False,
-                now=NOW,
-            ),
+            _run_file(state, grant.id, "records.jsonl", NOW),
             state,
         )
     }
     observed["outside"] = _view(
-        run_structured_task(
-            state,
-            grant.id,
-            "Summarize the records",
-            "outside.txt",
-            cancel=False,
-            now=NOW,
-        ),
+        _run_file(state, grant.id, "outside.txt", NOW),
         state,
     )
     observed["parent"] = _view(
-        run_structured_task(
-            state,
-            grant.id,
-            "Summarize the records",
-            "../outside.txt",
-            cancel=False,
-            now=NOW,
-        ),
+        _run_file(state, grant.id, "../outside.txt", NOW),
         state,
     )
     observed["symlink"] = _view(
-        run_structured_task(
-            state,
-            grant.id,
-            "Summarize the records",
-            "escape",
-            cancel=False,
-            now=NOW,
-        ),
+        _run_file(state, grant.id, "escape", NOW),
         state,
     )
     expired = _grant(state, root, NOW, LATER)
     observed["expired"] = _view(
-        run_structured_task(
-            state,
-            expired.id,
-            "Summarize the records",
-            "records.jsonl",
-            cancel=False,
-            now=LATER,
-        ),
+        _run_file(state, expired.id, "records.jsonl", LATER),
         state,
     )
     observed["revoked"] = _revoke_between(state, root)
@@ -209,6 +177,62 @@ def test_restart_keeps_the_task_and_grant(
     assert f"task_id: {task.id}" in captured.out
     assert "status: interrupted" in captured.out
     reopened.close()
+
+
+def _run_file(
+    state: TrustedState, grant_id: str, relative: str, now: datetime
+) -> StructuredRun:
+    return run_structured_task(
+        state,
+        grant_id,
+        "Summarize the records",
+        relative,
+        cancel=False,
+        now=now,
+        clock=lambda: now,
+        price=_published(),
+        transport=_GatewayScript(relative),
+    )
+
+
+class _GatewayScript:
+    def __init__(self, relative: str) -> None:
+        self._bodies = [
+            _proposal_body("workspace.list", ""),
+            _proposal_body("structured.summarize", relative),
+        ]
+        self._last: tuple[Mapping[str, object], str] | None = None
+
+    def complete(
+        self, payload: Mapping[str, object], *, secret: str
+    ) -> ProviderResponse:
+        self._last = (payload, secret)
+        if not self._bodies:
+            raise AssertionError("transport was called again")
+        return ProviderResponse(
+            self._bodies.pop(0),
+            model_id="gpt-5.6-luna",
+            input_tokens=1,
+            output_tokens=1,
+        )
+
+
+def _proposal_body(tool: str, path: str) -> str:
+    return json.dumps(
+        {"path": path, "schema_version": 1, "status": "succeeded", "tool": tool}
+    )
+
+
+def _published() -> PriceSnapshot:
+    value = json.loads(
+        (ROOT / "tests" / "fixtures" / "provider" / "gpt_5_6_luna.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert isinstance(value, dict)
+    price = price_from_mapping(value)
+    assert price is not None
+    return price
 
 
 def _revoke_between(state: TrustedState, root: Path) -> dict[str, object]:

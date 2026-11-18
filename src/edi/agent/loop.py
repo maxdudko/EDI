@@ -20,11 +20,36 @@ class ProposalSource(Protocol):
         """Return a JSON object naming a tool. The host may ignore it."""
 
 
+class LoopHalt(Exception):
+    """The proposal source stopped before a tool ran."""
+
+    def __init__(
+        self,
+        status: TaskStatus,
+        classification: FailureClassification | None = None,
+        authorizes_skill: bool = False,
+    ) -> None:
+        self.status = status
+        self.classification = classification
+        self.authorizes_skill = authorizes_skill
+        super().__init__(status.value)
+
+
 @dataclass
 class OperatorCancel:
     """Operator stop flag. Proposal text cannot set or clear it."""
 
     requested: bool = False
+    observe: Callable[[], bool] | None = None
+
+    def stopped(self) -> bool:
+        """Read the flag, then a live observer. A proposal cannot clear it."""
+        if self.requested:
+            return True
+        if self.observe is not None and self.observe():
+            self.requested = True
+            return True
+        return False
 
 
 @dataclass(frozen=True)
@@ -65,11 +90,22 @@ def run_loop(
     records: int | None = None
     step = 0
     while True:
-        status = host_stop(step, started_at, clock(), cancel.requested)
+        status = host_stop(step, started_at, clock(), cancel.stopped())
         if status is not None:
             return LoopResult(status, calls, None, False, names, records)
         started = clock()
-        observation = dispatch(source.propose(step), host)
+        try:
+            raw = source.propose(step)
+        except LoopHalt as halted:
+            return LoopResult(
+                halted.status,
+                calls,
+                halted.classification,
+                halted.authorizes_skill,
+                names,
+                records,
+            )
+        observation = dispatch(raw, host)
         duration_ms = _duration_ms(started, clock())
         calls += 1
         record(step, observation, duration_ms)

@@ -1,7 +1,7 @@
 # EDI v0.1 — Architecture Design Pack
 
 **Date:** 2026-11-10  
-**State:** Gate 0 is **confirmed** in [`docs/gate-0.md`](docs/gate-0.md). Spec Phase 0, the document gate, is closed. ADR-0001…0008 accept that intent; their implementation profiles stay **proposed** until code-level review and the Plan Phase 0 spikes. No code or official evaluation has passed.
+**State:** Gate 0 is **confirmed** in [`docs/gate-0.md`](docs/gate-0.md). Spec Phase 0, the document gate, is closed. ADR-0001…0008 accept that intent; their implementation profiles stay **proposed**. Local CLI, workspace, model-gateway, and agent-runtime code is in the tree. Sandbox qualification, provider selection, and official evaluation have not passed. Phase 0 and Phase 1 exit gates stay open.
 
 ## Read order
 
@@ -11,6 +11,61 @@
 4. [`docs/plan.md`](docs/plan.md) — Plan Phase 0…4 implementation roadmap, work packages, dependencies, milestones and release gates.
 5. [`docs/adr`](docs/adr/) — eight decisions with context, options, rationale, consequences, and tests.
 6. [`docs/spec.md`](docs/spec.md) and [`docs/vision.md`](docs/vision.md) — normative MVP scope and long-term direction. Vision remains a draft and does not override the MVP contract.
+
+## CLI
+
+`edi` is the local command in [`src/edi/cli/main.py`](src/edi/cli/main.py). Handlers call application services. They do not choose a task transition, a grant, or a tool, and they do not call a provider. Setup and the engineering checks are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+```bash
+uv sync
+export EDI_STATE_DIR=/tmp/edi-state
+export EDI_CONFIG_DIR=/tmp/edi-config
+mkdir -p workspace/logs
+cp tests/fixtures/agent/records.jsonl workspace/logs/records.jsonl
+
+uv run edi init
+uv run edi doctor
+uv run edi workspace grant workspace/logs --read --stage-input
+uv run edi task run "Summarize the records" --grant GRANT_ID --file records.jsonl
+uv run edi task show TASK_ID
+uv run edi audit TASK_ID
+```
+
+`EDI_STATE_DIR` and `EDI_CONFIG_DIR` select the instance directories. The defaults are `$XDG_DATA_HOME/edi` (or `~/.local/share/edi`) and `$XDG_CONFIG_HOME/edi` (or `~/.config/edi`). Every command also accepts `--state-dir` and `--config-dir`. `--json` prints canonical JSON of the public view. Text is the default. Errors go to stderr and exit 1. A secret stored in `provider.secret` is masked in that output and is never accepted as an argument.
+
+| Command | What it does |
+|---|---|
+| `edi init` | Create the local instance and print `edi_instance_id`. |
+| `edi config` | Print the instance id, provider, model id, and permission refs. Missing files print `missing configuration: run edi init` and create nothing. |
+| `edi doctor` | Report instance, config, secret status, and grant count. A missing instance exits 0 and names `edi init`. |
+| `edi identity` | Print the instance id and whether `provider.secret` is present, absent, or unreadable. |
+| `edi workspace grant PATH --read [--stage-input] [--commit-output] [--disclose]` | Grant the typed relative directory. The scope is that path. |
+| `edi workspace list` | Print each grant id, scope, actions, and `active`, `revoked`, or `expired`. |
+| `edi workspace revoke GRANT_ID` | Revoke one grant. |
+| `edi task run REQUEST --grant GRANT_ID --file RELATIVE` | List the grant, then summarize that relative file. |
+| `edi task run … --cancel` | Stop before any tool runs. Status is `cancelled` and `records` is `none`. |
+| `edi task show TASK_ID` | Print status, classification, denial, usage, and the redacted request. |
+| `edi task list` | Print task history. |
+| `edi task cancel TASK_ID` | Cancel a task that is still `created`. An interrupted or finished task keeps its status. |
+| `edi audit TASK_ID` | Print redacted audit decisions. `--json` emits `action` and `decision` for each event. |
+
+A grant path is relative to the working directory. An absolute path, a `..` path, or a symlink directory is refused and no grant row is written. There is no shell grant. `task run` needs a grant that includes `read` and `stage-input` when the file must be staged. On success the text includes `status: succeeded` and `records:` set to the number of JSON objects in the file. With no model receipt the usage line is `usage: none`. `workspace`, `task`, and `audit` before `edi init` print `missing instance: run edi init` and do not create state. `edi doctor` reports the missing setup and exits 0. `edi identity` creates the instance.
+
+## Agent runtime
+
+The bounded loop is [`src/edi/agent/loop.py`](src/edi/agent/loop.py). Tool dispatch is [`src/edi/agent/tools.py`](src/edi/agent/tools.py). Failure classes are [`src/edi/agent/classify.py`](src/edi/agent/classify.py). [`src/edi/application/runtime.py`](src/edi/application/runtime.py) stores the task, each step, and the outcome.
+
+A proposal is JSON naming a tool and its arguments. The host decides whether to run it. `edi task run` asks the injected gateway for each proposal. The request text is redacted and sent. File bytes are not. The default transport does not open a socket. `structured.summarize` stages only the `--file` path.
+
+Before each proposal the host checks the operator cancel flag, the task row, the step ceiling, and the wall-clock ceiling in [`src/edi/model_gateway/budget.py`](src/edi/model_gateway/budget.py). Each gateway retry reads the clock again before it sends. Cancel ends as `cancelled`. Either ceiling ends as `budget_exceeded`. A task row that is already `cancelled` stays `cancelled`. Those stops are recorded with `authorizes_skill` false.
+
+The registered tools are `workspace.list` and `structured.summarize`. A successful list keeps the task running. A successful summary ends it as `succeeded` and reports the count of JSON objects in the staged file. `shell`, `bash`, `sh`, `subprocess`, and the argument names `command`, `shell`, and `argv` are refused before a process starts. Any other unregistered name is refused the same way. `structured.convert` is recorded as a capability gap and is not executed.
+
+The observation code selects the failure class. A denial is `permission_denied` and does not authorize a skill. Bad arguments are `planning_failure`. A missing or unreadable file is `environment_failure`. A gap is `capability_gap` and a staged defect observation is `skill_defect`; those two set `authorizes_skill`. This runtime does not create a skill or an evolution row. Model prose that only names a class is `unknown` and does not authorize a skill.
+
+A task left `running` becomes `interrupted` the next time state is opened. The task id, grant, execution row, and audit rows remain. `edi task show` then prints `interrupted`.
+
+[`record_model_step`](src/edi/application/model_gateway.py) records one injected model call on a running task. The task path uses the same gateway. A budget stop becomes `budget_exceeded`. A disclosure denial becomes `failed` with `permission_denied`. A schema, partial, malformed, empty, or model-mismatch result becomes `failed` with `environment_failure`. An ok result, including unknown token usage, leaves the task `running` until the host stops. A missing price or the refusing transport stops before a send. Unknown usage stays `unknown` and blocks the next call.
 
 ## ADR index
 

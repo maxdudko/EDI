@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import tomllib
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from edi.application.config import LocalConfig
+from edi.application.config import LocalConfig, price_from_config
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "config" / "edi.example.toml"
@@ -28,6 +29,10 @@ def test_example_config_is_restricted() -> None:
     assert parsed.provider == ""
     assert parsed.model_id == ""
     assert parsed.permission_refs == []
+    assert parsed.usd_per_million_input is None
+    assert parsed.usd_per_million_output is None
+    assert parsed.price_quoted_on == ""
+    assert price_from_config(parsed) is None
 
 
 def test_defaults_name_no_workspace_grant() -> None:
@@ -61,6 +66,29 @@ def test_permission_reference_must_be_a_uuid() -> None:
     assert any(
         error["type"] == "malformed_identifier" for error in caught.value.errors()
     )
+
+
+@pytest.mark.parametrize("rate", ["0", "-1", "NaN"])
+def test_non_positive_price_rate_is_rejected(rate: str) -> None:
+    payload = _example()
+    payload["usd_per_million_input"] = rate
+    payload["usd_per_million_output"] = "1.20"
+    with pytest.raises(ValidationError):
+        LocalConfig.model_validate(payload)
+
+
+def test_complete_price_snapshot_is_not_zero() -> None:
+    payload = _example()
+    payload["provider"] = "openai"
+    payload["model_id"] = "gpt-5.6-luna"
+    payload["usd_per_million_input"] = "0.20"
+    payload["usd_per_million_output"] = "1.20"
+    payload["price_quoted_on"] = "2026-11-13"
+    parsed = LocalConfig.model_validate(payload)
+    price = price_from_config(parsed)
+    assert price is not None
+    assert price.usd_per_million_input == Decimal("0.20")
+    assert price.source == "config"
 
 
 def test_old_schema_version_is_rejected() -> None:

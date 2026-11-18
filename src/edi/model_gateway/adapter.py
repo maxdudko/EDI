@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol
@@ -61,6 +61,23 @@ class ProviderTransport(Protocol):
         self, payload: Mapping[str, object], *, secret: str
     ) -> ProviderResponse:
         """Return a scripted or provider response for this payload."""
+
+
+class SendStopped(Exception):
+    """The host stopped a send. The reason is cancelled."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
+class RefusingTransport:
+    """Default transport. This object does not open a socket."""
+
+    def complete(
+        self, payload: Mapping[str, object], *, secret: str
+    ) -> ProviderResponse:
+        raise BudgetStop("missing_transport")
 
 
 @dataclass(frozen=True)
@@ -171,6 +188,45 @@ def interpret_response(
     return Interpreted("ok", {"schema_version": version, "status": text})
 
 
+def interpret_proposal(
+    body: str,
+    *,
+    status_code: int | None,
+    timed_out: bool,
+    response_model: str | None,
+    request_model: str,
+) -> Interpreted:
+    """Read one tool proposal. A status field does not decide the task."""
+    if timed_out:
+        return Interpreted("timeout")
+    if status_code == 429:
+        return Interpreted("rate_limited")
+    if body.strip() == "":
+        return Interpreted("empty")
+    try:
+        value = json.loads(body)
+    except json.JSONDecodeError:
+        if body.lstrip().startswith("{"):
+            return Interpreted("partial_json")
+        return Interpreted("malformed_json")
+    if not isinstance(value, dict):
+        return Interpreted("malformed_json")
+    version = value.get("schema_version")
+    tool = value.get("tool")
+    path = value.get("path")
+    if (
+        isinstance(version, bool)
+        or not isinstance(version, int)
+        or not isinstance(tool, str)
+        or tool == ""
+        or not isinstance(path, str)
+    ):
+        return Interpreted("schema_invalid")
+    if response_model is not None and response_model != request_model:
+        return Interpreted("model_mismatch")
+    return Interpreted("ok", {"schema_version": version, "tool": tool, "path": path})
+
+
 def generate(
     ledger: Ledger,
     price: PriceSnapshot | None,
@@ -184,22 +240,90 @@ def generate(
     now: datetime,
     started_at: datetime,
     step: int,
+    clock: Callable[[], datetime] | None = None,
+    halt: Callable[[], bool] | None = None,
 ) -> ModelResult:
     """Reserve, then send. A budget stop does not call the transport again."""
     _refuse_step(ledger.scope, step)
     prompt = _prompt(request, excerpts, grant, secret, now, price)
+    return _exchange(
+        ledger,
+        price,
+        ceiling,
+        prompt,
+        secret,
+        transport,
+        started_at=started_at,
+        clock=_frozen(clock, now),
+        halt=_halt(halt),
+        build=_status_payload,
+        interpret=interpret_response,
+        redact_body=_redact_parsed,
+    )
+
+
+def propose_tool(
+    ledger: Ledger,
+    price: PriceSnapshot | None,
+    ceiling: TokenCeiling | None,
+    request: str,
+    secret: str,
+    transport: ProviderTransport,
+    *,
+    now: datetime,
+    started_at: datetime,
+    step: int,
+    clock: Callable[[], datetime] | None = None,
+    halt: Callable[[], bool] | None = None,
+) -> ModelResult:
+    """Ask for one tool proposal. The prompt is the redacted request and nothing else."""
+    _refuse_step(ledger.scope, step)
+    return _exchange(
+        ledger,
+        price,
+        ceiling,
+        redact(request, secret),
+        secret,
+        transport,
+        started_at=started_at,
+        clock=_frozen(clock, now),
+        halt=_halt(halt),
+        build=_proposal_payload,
+        interpret=interpret_proposal,
+        redact_body=_redact_proposal,
+    )
+
+
+def _exchange(
+    ledger: Ledger,
+    price: PriceSnapshot | None,
+    ceiling: TokenCeiling | None,
+    prompt: str,
+    secret: str,
+    transport: ProviderTransport,
+    *,
+    started_at: datetime,
+    clock: Callable[[], datetime],
+    halt: Callable[[], bool],
+    build: Callable[[str, str, int], dict[str, object]],
+    interpret: Callable[..., Interpreted],
+    redact_body: Callable[[dict[str, str | int], str], dict[str, str | int]],
+) -> ModelResult:
+    """Reserve, then send. Each attempt reads the clock and the halt check first."""
     payload: dict[str, object] | None = None
     digest = ""
     retry_count = 0
     while True:
-        _refuse_deadline(ledger.scope, started_at, now)
+        moment = clock()
+        if halt():
+            raise SendStopped("cancelled")
+        _refuse_deadline(ledger.scope, started_at, moment)
+        if isinstance(transport, RefusingTransport):
+            raise BudgetStop("missing_transport")
         reservation = ledger.reserve(price, ceiling)
         if payload is None:
-            payload = build_chat_request(
-                SmokeKind.structured,
-                prompt,
-                reservation.price.model_id,
-                max_completion_tokens=_completion_tokens(reservation),
+            payload = build(
+                prompt, reservation.price.model_id, _completion_tokens(reservation)
             )
             digest = hashlib.sha256(canonical_bytes(payload)).hexdigest()
         try:
@@ -207,7 +331,7 @@ def generate(
         except Exception:
             ledger.settle(reservation, _unknown(reservation, retry_count))
             raise
-        interpreted = interpret_response(
+        interpreted = interpret(
             response.body,
             status_code=response.status_code,
             timed_out=response.timed_out,
@@ -229,7 +353,7 @@ def generate(
                 kind,
                 _receipt(reservation, record, digest, retry_count, kind),
             )
-        parsed = _redact_parsed(interpreted.parsed, secret)
+        parsed = redact_body(interpreted.parsed, secret)
         receipt = _receipt(reservation, record, digest, retry_count, "ok")
         return ModelResult(
             reservation.price.provider,
@@ -238,6 +362,62 @@ def generate(
             parsed,
             receipt,
         )
+
+
+def _frozen(
+    clock: Callable[[], datetime] | None, now: datetime
+) -> Callable[[], datetime]:
+    if clock is None:
+        return lambda: now
+    return clock
+
+
+def _halt(halt: Callable[[], bool] | None) -> Callable[[], bool]:
+    if halt is None:
+        return _continue
+
+    return halt
+
+
+def _continue() -> bool:
+    return False
+
+
+def _status_payload(prompt: str, model_id: str, limit: int) -> dict[str, object]:
+    return build_chat_request(
+        SmokeKind.structured,
+        prompt,
+        model_id,
+        max_completion_tokens=limit,
+    )
+
+
+def _proposal_payload(prompt: str, model_id: str, limit: int) -> dict[str, object]:
+    payload = build_chat_request(
+        SmokeKind.generation,
+        prompt,
+        model_id,
+        max_completion_tokens=limit,
+        reasoning_effort=None,
+    )
+    payload["response_format"] = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "tool_proposal",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "schema_version": {"type": "integer"},
+                    "tool": {"type": "string"},
+                },
+                "required": ["schema_version", "tool", "path"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    return payload
 
 
 def _prompt(
@@ -403,6 +583,22 @@ def _redact_parsed(parsed: dict[str, str | int], secret: str) -> dict[str, str |
     if redacted == status:
         return parsed
     return {"schema_version": parsed["schema_version"], "status": redacted}
+
+
+def _redact_proposal(parsed: dict[str, str | int], secret: str) -> dict[str, str | int]:
+    tool = parsed.get("tool")
+    path = parsed.get("path")
+    if not isinstance(tool, str) or not isinstance(path, str):
+        return parsed
+    redacted_tool = redact(tool, secret)
+    redacted_path = redact(path, secret)
+    if redacted_tool == tool and redacted_path == path:
+        return parsed
+    return {
+        "schema_version": parsed["schema_version"],
+        "tool": redacted_tool,
+        "path": redacted_path,
+    }
 
 
 def _schema_invalid(body: str) -> bool:

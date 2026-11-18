@@ -12,7 +12,12 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from edi.application.config import ConfigError, config_path
+from edi.application.config import (
+    ConfigError,
+    config_path,
+    load_config,
+    price_from_config,
+)
 from edi.application.identity import (
     IdentityError,
     identity_path,
@@ -27,7 +32,7 @@ from edi.application.inspection import (
     list_tasks,
 )
 from edi.application.paths import LayoutError, config_dir, migration_dir, state_dir
-from edi.application.runtime import cancel_task, run_structured_task
+from edi.application.runtime import cancel_task, default_transport, run_structured_task
 from edi.application.secrets import mask_text, secret_status, stored_secret
 from edi.application.state import TrustedState, open_state
 from edi.application.workspace import (
@@ -267,7 +272,7 @@ def _task(args: argparse.Namespace) -> int:
     except (IdentityError, ConfigError, LayoutError, PersistenceError) as exc:
         return _fail(state, str(exc))
     try:
-        return _task_command(args, opened, state)
+        return _task_command(args, opened, state, config)
     finally:
         opened.close()
 
@@ -338,7 +343,9 @@ def _workspace_command(
     return 1
 
 
-def _task_command(args: argparse.Namespace, opened: TrustedState, state: Path) -> int:
+def _task_command(
+    args: argparse.Namespace, opened: TrustedState, state: Path, config: Path
+) -> int:
     moment = _now()
     try:
         if args.task_command == "run":
@@ -349,6 +356,9 @@ def _task_command(args: argparse.Namespace, opened: TrustedState, state: Path) -
                 str(args.file),
                 cancel=bool(args.cancel),
                 now=moment,
+                clock=_now,
+                price=price_from_config(load_config(config_path(config))),
+                transport=default_transport(),
             )
             trace = inspect_task(opened, ran.task_id)
             payload = _run_payload(ran.task_id, ran.result.records, trace)
@@ -377,7 +387,7 @@ def _task_command(args: argparse.Namespace, opened: TrustedState, state: Path) -
             )
             _emit(state, text if text != "" else "tasks: none\n", args.json, payload)
             return 0
-    except (WorkspaceDenied, PersistenceError, DomainError) as exc:
+    except (WorkspaceDenied, PersistenceError, DomainError, ConfigError) as exc:
         return _fail(state, str(exc))
     return 1
 

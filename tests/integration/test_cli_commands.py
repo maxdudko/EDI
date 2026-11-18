@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+from edi.application.config import config_path, load_config, save_config
 from edi.application.runtime import begin_task, create_task
 from edi.application.secrets import install_secret
 from edi.application.state import open_state
 from edi.application.workspace import list_workspace_grants
+from edi.cli import main as cli_main
 from edi.cli.main import main
+from edi.model_gateway.adapter import ProviderResponse
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "migrations"
@@ -70,6 +76,9 @@ def test_structured_task_and_redacted_inspection(
     state = tmp_path / "state"
     assert _run(tmp_path, ["init"], capsys)[0] == 0
     install_secret(state, MARKER)
+    _write_price(tmp_path / "config")
+    script = _RunScript()
+    monkeypatch.setattr(cli_main, "default_transport", lambda: script)
     root = tmp_path / "workspace" / "logs"
     root.mkdir(parents=True)
     shutil.copy(RECORDS, root / "records.jsonl")
@@ -98,6 +107,10 @@ def test_structured_task_and_redacted_inspection(
     _assert_lines(ran, FIXTURES / "task_succeeded.txt")
     assert MARKER not in ran
     assert "beta-record" not in ran
+    encoded = json.dumps(script.payloads)
+    assert MARKER not in encoded
+    assert "beta-record" not in encoded
+    assert script.calls == 2
     task_id = _value(ran, "task_id")
     code, shown, _err = _run(tmp_path, ["task", "show", task_id], capsys)
     assert code == 0
@@ -240,3 +253,51 @@ def _assert_lines(text: str, fixture: Path) -> None:
         if index < len(expected) and line == expected[index]:
             index += 1
     assert index == len(expected)
+
+
+def _write_price(config: Path) -> None:
+    current = load_config(config_path(config))
+    save_config(
+        config_path(config),
+        current.model_copy(
+            update={
+                "model_id": "gpt-5.6-luna",
+                "price_quoted_on": "2026-11-13",
+                "provider": "openai",
+                "usd_per_million_input": Decimal("0.20"),
+                "usd_per_million_output": Decimal("1.20"),
+            }
+        ),
+    )
+
+
+class _RunScript:
+    def __init__(self) -> None:
+        self.payloads: list[Mapping[str, object]] = []
+        self._bodies = [
+            _proposal("workspace.list", ""),
+            _proposal("structured.summarize", "records.jsonl"),
+        ]
+
+    def complete(
+        self, payload: Mapping[str, object], *, secret: str
+    ) -> ProviderResponse:
+        self.payloads.append(payload)
+        if secret != MARKER:
+            raise AssertionError("secret was not passed to the transport")
+        if not self._bodies:
+            raise AssertionError("transport was called again")
+        return self._bodies.pop(0)
+
+    @property
+    def calls(self) -> int:
+        return len(self.payloads)
+
+
+def _proposal(tool: str, path: str) -> ProviderResponse:
+    body = json.dumps(
+        {"path": path, "schema_version": 1, "status": "succeeded", "tool": tool}
+    )
+    return ProviderResponse(
+        body, model_id="gpt-5.6-luna", input_tokens=8, output_tokens=4
+    )

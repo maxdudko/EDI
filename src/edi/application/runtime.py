@@ -5,20 +5,43 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
 from uuid import uuid4
 
-from edi.agent.loop import LoopResult, OperatorCancel, ProposalSource, run_loop
+from edi.agent.loop import (
+    LoopHalt,
+    LoopResult,
+    OperatorCancel,
+    ProposalSource,
+    run_loop,
+)
 from edi.agent.tools import Observation, ToolHost
+from edi.application.model_gateway import failure_for, propose_for_task
 from edi.application.secrets import stored_secret
 from edi.application.state import TrustedState, set_task_status
 from edi.application.workspace import list_workspace, stage_workspace
 from edi.domain.canonical import canonical_bytes
 from edi.domain.models import AuditEvent, Execution, Task, TaskStatus
+from edi.model_gateway.adapter import (
+    ModelError,
+    ProviderTransport,
+    RefusingTransport,
+    SendStopped,
+)
+from edi.model_gateway.budget import (
+    BudgetScope,
+    BudgetStop,
+    Ledger,
+    PriceSnapshot,
+    TokenCeiling,
+)
 from edi.persistence.sqlite.repositories import StoredTask
 from edi.persistence.sqlite.store import PersistenceError, transaction
+
+# One proposal reservation. The frozen task caps stay in the ledger.
+_PROPOSAL_CEILING = TokenCeiling(2_000, 200)
 
 
 def create_task(
@@ -75,19 +98,102 @@ class StructuredRun:
     result: LoopResult
 
 
-class _StructuredProposal:
-    """Host proposals for one file. The model does not choose the tool."""
+class _GatewayProposal:
+    """One injected proposal per step. File bytes stay out of the prompt."""
 
-    def __init__(self, relative: str) -> None:
-        self._steps = (
-            '{"tool":"workspace.list","arguments":{}}',
-            json.dumps(
-                {"tool": "structured.summarize", "arguments": {"path": relative}}
-            ),
-        )
+    def __init__(
+        self,
+        state: TrustedState,
+        ledger: Ledger,
+        grant_id: str,
+        request: str,
+        relative: str,
+        price: PriceSnapshot | None,
+        ceiling: TokenCeiling,
+        transport: ProviderTransport,
+        started_at: datetime,
+        clock: Callable[[], datetime],
+        cancel: OperatorCancel,
+        task_id: str,
+    ) -> None:
+        self._state = state
+        self._ledger = ledger
+        self._grant_id = grant_id
+        self._request = request
+        self._relative = relative
+        self._price = price
+        self._ceiling = ceiling
+        self._transport = transport
+        self._started_at = started_at
+        self._clock = clock
+        self._cancel = cancel
+        self._task_id = task_id
 
     def propose(self, step: int) -> str:
-        return self._steps[step]
+        try:
+            result = propose_for_task(
+                self._state,
+                self._ledger,
+                self._grant_id,
+                self._request,
+                self._price,
+                self._ceiling,
+                self._transport,
+                now=self._clock(),
+                started_at=self._started_at,
+                step=step,
+                clock=self._clock,
+                halt=self._cancel.stopped,
+                task_id=self._task_id,
+            )
+        except SendStopped:
+            raise LoopHalt(TaskStatus.cancelled) from None
+        except BudgetStop:
+            raise LoopHalt(TaskStatus.budget_exceeded) from None
+        except ModelError as exc:
+            raise LoopHalt(TaskStatus.failed, failure_for(exc.kind), False) from None
+        tool = result.parsed["tool"]
+        path = result.parsed["path"]
+        if not isinstance(tool, str) or not isinstance(path, str):
+            raise LoopHalt(TaskStatus.failed, failure_for("schema_invalid"), False)
+        return _proposal_text(tool, path, self._relative)
+
+
+def default_transport() -> ProviderTransport:
+    """The transport used when the caller does not inject one."""
+    return RefusingTransport()
+
+
+def gateway_proposal(
+    state: TrustedState,
+    grant_id: str,
+    request: str,
+    relative: str,
+    task_id: str,
+    *,
+    started_at: datetime,
+    clock: Callable[[], datetime],
+    cancel: OperatorCancel,
+    price: PriceSnapshot | None,
+    ceiling: TokenCeiling | None = None,
+    transport: ProviderTransport | None = None,
+    ledger: Ledger | None = None,
+) -> ProposalSource:
+    """Build the proposal source for one task. The same ledger is reused."""
+    return _GatewayProposal(
+        state,
+        Ledger(BudgetScope.task) if ledger is None else ledger,
+        grant_id,
+        request,
+        relative,
+        price,
+        _PROPOSAL_CEILING if ceiling is None else ceiling,
+        default_transport() if transport is None else transport,
+        started_at,
+        clock,
+        cancel,
+        task_id,
+    )
 
 
 def run_structured_task(
@@ -98,19 +204,40 @@ def run_structured_task(
     *,
     cancel: bool,
     now: datetime,
+    clock: Callable[[], datetime] | None = None,
+    price: PriceSnapshot | None = None,
+    ceiling: TokenCeiling | None = None,
+    transport: ProviderTransport | None = None,
 ) -> StructuredRun:
-    """Run list and summarize for one relative file, or stop when cancelled."""
+    """Run one granted file through the injected gateway."""
+    moment = _live_clock if clock is None else clock
     task = create_task(state, grant_id, request, now=now)
+    flag = OperatorCancel(
+        requested=cancel, observe=lambda: _row_cancelled(state, task.id)
+    )
+    source = gateway_proposal(
+        state,
+        grant_id,
+        request,
+        relative,
+        task.id,
+        started_at=now,
+        clock=moment,
+        cancel=flag,
+        price=price,
+        ceiling=ceiling,
+        transport=transport,
+    )
     result = run_task(
         state,
         task.id,
-        _StructuredProposal(relative),
+        source,
         workspace_host(
             state, grant_id, state.state_dir / "stage" / task.id, now, task.id
         ),
-        OperatorCancel(requested=cancel),
+        flag,
         started_at=now,
-        clock=lambda: now,
+        clock=moment,
     )
     return StructuredRun(task.id, result)
 
@@ -176,17 +303,31 @@ def run_task(
 def _finish(
     state: TrustedState, task_id: str, result: LoopResult, now: datetime
 ) -> None:
-    if result.status is TaskStatus.cancelled:
-        set_task_status(state, task_id, result.status, "operator", now=now)
-    elif result.status is not TaskStatus.running:
-        set_task_status(state, task_id, result.status, "application", now=now)
+    current = state.tasks.get(state.connection, task_id).task.status
+    status = result.status
     classification = "none"
+    authorizes = result.authorizes_skill
     if result.classification is not None:
         classification = result.classification.value
+    if current is TaskStatus.cancelled:
+        status = TaskStatus.cancelled
+        classification = "none"
+        authorizes = False
+    elif status is not TaskStatus.running:
+        actor = "operator" if status is TaskStatus.cancelled else "application"
+        try:
+            set_task_status(state, task_id, status, actor, now=now)
+        except PersistenceError:
+            latest = state.tasks.get(state.connection, task_id).task.status
+            if latest is not TaskStatus.cancelled:
+                raise
+            status = TaskStatus.cancelled
+            classification = "none"
+            authorizes = False
     evidence: dict[str, str | bool] = {
-        "authorizes_skill": result.authorizes_skill,
+        "authorizes_skill": authorizes,
         "classification": classification,
-        "status": result.status.value,
+        "status": status.value,
     }
     with transaction(state.connection):
         state.audit.append(
@@ -237,6 +378,28 @@ class _WorkspaceHost:
         if ".." in Path(relative).parts or not target.is_relative_to(dest):
             raise OSError("staged path left the stage directory")
         return target.read_text(encoding="utf-8")
+
+
+def _proposal_text(tool: str, path: str, allowed: str) -> str:
+    if tool == "structured.summarize":
+        if path != allowed:
+            return json.dumps({"tool": tool, "arguments": {}})
+        return json.dumps({"tool": tool, "arguments": {"path": path}})
+    if tool == "workspace.list":
+        return json.dumps({"tool": tool, "arguments": {}})
+    arguments: dict[str, object] = {}
+    if path != "":
+        arguments["path"] = path
+    return json.dumps({"tool": tool, "arguments": arguments})
+
+
+def _row_cancelled(state: TrustedState, task_id: str) -> bool:
+    stored = state.tasks.get(state.connection, task_id)
+    return stored.task.status is TaskStatus.cancelled
+
+
+def _live_clock() -> datetime:
+    return datetime.now(UTC)
 
 
 def _event(
