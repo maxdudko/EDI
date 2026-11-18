@@ -1,0 +1,6 @@
+{
+  "actions": ["task.created", "task.status", "task.step", "task.interrupted"],
+  "grant": "active",
+  "show": "interrupted",
+  "status": "interrupted"
+}

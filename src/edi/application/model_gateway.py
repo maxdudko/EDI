@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
 
 from edi.application.secrets import stored_secret
-from edi.application.state import TrustedState
+from edi.application.state import TrustedState, set_task_status
 from edi.domain.canonical import canonical_bytes
-from edi.domain.models import AuditEvent
+from edi.domain.models import AuditEvent, FailureClassification, TaskStatus
 from edi.model_gateway.adapter import (
     Excerpt,
     ModelError,
@@ -18,7 +19,7 @@ from edi.model_gateway.adapter import (
     ProviderTransport,
     generate,
 )
-from edi.model_gateway.budget import Ledger, PriceSnapshot, TokenCeiling
+from edi.model_gateway.budget import BudgetStop, Ledger, PriceSnapshot, TokenCeiling
 from edi.model_gateway.smoke import redact
 from edi.persistence.sqlite.store import PersistenceError, transaction
 
@@ -62,6 +63,105 @@ def call_model(
         raise
     _audit(state, grant_id, result.receipt, now, secret, task_id)
     return result
+
+
+@dataclass(frozen=True)
+class ModelStep:
+    """The task status after one host model step. An ok call stays running."""
+
+    status: TaskStatus
+    outcome: str
+    classification: str
+    usage_status: str
+
+
+def record_model_step(
+    state: TrustedState,
+    ledger: Ledger,
+    grant_id: str,
+    task_id: str,
+    request: str,
+    excerpts: Sequence[Excerpt],
+    price: PriceSnapshot | None,
+    ceiling: TokenCeiling | None,
+    transport: ProviderTransport,
+    *,
+    now: datetime,
+    started_at: datetime,
+    step: int,
+) -> ModelStep:
+    """Call the gateway once and close the task when the host must stop."""
+    current = state.tasks.get(state.connection, task_id)
+    if current.task.edi_instance_id != state.identity.id:
+        raise PersistenceError("task instance does not match the bound instance")
+    if current.task.status is not TaskStatus.running:
+        raise PersistenceError("task is not running")
+    try:
+        result = call_model(
+            state,
+            ledger,
+            grant_id,
+            request,
+            excerpts,
+            price,
+            ceiling,
+            transport,
+            now=now,
+            started_at=started_at,
+            step=step,
+            task_id=task_id,
+        )
+    except BudgetStop as exc:
+        _close(state, task_id, TaskStatus.budget_exceeded, "none", now)
+        return ModelStep(TaskStatus.budget_exceeded, exc.reason, "none", "")
+    except ModelError as exc:
+        classification = _classification(exc.kind)
+        _close(state, task_id, TaskStatus.failed, classification.value, now)
+        return ModelStep(
+            TaskStatus.failed, exc.kind, classification.value, exc.receipt.usage_status
+        )
+    return ModelStep(
+        TaskStatus.running,
+        result.receipt.outcome,
+        "none",
+        result.receipt.usage_status,
+    )
+
+
+def _classification(kind: str) -> FailureClassification:
+    if kind == "disclosure_denied":
+        return FailureClassification.permission_denied
+    return FailureClassification.environment_failure
+
+
+def _close(
+    state: TrustedState,
+    task_id: str,
+    status: TaskStatus,
+    classification: str,
+    now: datetime,
+) -> None:
+    set_task_status(state, task_id, status, "application", now=now)
+    evidence: dict[str, str | bool] = {
+        "authorizes_skill": False,
+        "classification": classification,
+        "status": status.value,
+    }
+    event = AuditEvent(
+        schema_version=1,
+        id=str(uuid4()),
+        edi_instance_id=state.identity.id,
+        actor="application",
+        action="task.outcome",
+        target=task_id,
+        event_time=now,
+        task_id=task_id,
+        evidence=canonical_bytes(evidence).decode("utf-8"),
+    )
+    with transaction(state.connection):
+        state.audit.append(
+            state.connection, event, secret=stored_secret(state.state_dir)
+        )
 
 
 def _audit(
