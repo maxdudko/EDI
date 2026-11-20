@@ -28,6 +28,7 @@ from edi.environment.linux_workspace.adapter import (
     scope_matches,
     stage_inputs,
 )
+from edi.environment.linux_workspace.staging import discard_scratch
 from edi.persistence.sqlite.repositories import (
     WorkspaceBinding,
     WorkspaceBindingRepository,
@@ -81,10 +82,17 @@ def grant_workspace(
     *,
     cwd: Path,
     now: datetime,
+    expires_at: datetime | None = None,
 ) -> PermissionGrant:
     """Grant the typed relative directory. The scope is that path, not a parent."""
     return create_workspace_grant(
-        state, cwd / relative, relative, actions, actor="operator", now=now
+        state,
+        cwd / relative,
+        relative,
+        actions,
+        actor="operator",
+        now=now,
+        expires_at=expires_at,
     )
 
 
@@ -186,6 +194,39 @@ def commit_workspace(
         },
     )
     return receipt
+
+
+def publish_observed_count(
+    state: TrustedState,
+    grant_id: str,
+    records: int,
+    relative_dest: str,
+    *,
+    now: datetime,
+    task_id: str,
+) -> CommitReceipt:
+    """Write the host count and commit that file through the live grant."""
+    scratch = state.state_dir / "scratch" / task_id
+    name = "count.json"
+    if scratch.exists() or scratch.is_symlink():
+        discard_scratch(scratch)
+    scratch.mkdir(parents=True)
+    try:
+        (scratch / name).write_bytes(
+            canonical_bytes({"records": records, "schema_version": 1})
+        )
+        return commit_workspace(
+            state,
+            grant_id,
+            scratch,
+            name,
+            relative_dest,
+            now=now,
+            task_id=task_id,
+        )
+    except Exception:
+        discard_scratch(scratch)
+        raise
 
 
 def _grant_state(

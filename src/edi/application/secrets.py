@@ -20,6 +20,7 @@ from edi.application.paths import (
 )
 
 SECRET_FILENAME = "provider.secret"  # pragma: allowlist secret
+KEY_NAME = "OPENAI_API_KEY"
 # Same names the offline help test strips before launching the CLI.
 BLOCKED_ENVIRONMENT = (
     "OPENAI_API_KEY",
@@ -38,6 +39,29 @@ class SecretStatus(StrEnum):
 
 def secret_path(state: Path) -> Path:
     return state / SECRET_FILENAME
+
+
+def provider_key(environ: Mapping[str, str], dotenv: Path) -> str:
+    """Read the provider key. The process environment wins over the dotenv file."""
+    existing = environ.get(KEY_NAME, "")
+    if existing != "":
+        return existing
+    return _dotenv_value(dotenv, KEY_NAME)
+
+
+def ensure_provider_secret(
+    state: Path, environ: Mapping[str, str], dotenv: Path
+) -> None:
+    """Copy a missing secret once. An existing file is left in place."""
+    if secret_status(state) is not SecretStatus.absent:
+        return
+    value = provider_key(environ, dotenv)
+    if value == "":
+        return
+    try:
+        install_secret(state, value)
+    except (ValueError, LayoutError):
+        return
 
 
 def install_secret(state: Path, value: str) -> None:
@@ -92,6 +116,25 @@ def sandbox_environment(source: Mapping[str, str] | None = None) -> dict[str, st
         if value is not None and value != "" and value in path:
             return {}
     return {"PATH": path}
+
+
+def _dotenv_value(path: Path, name: str) -> str:
+    if not path.is_file() or path.is_symlink():
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return ""
+    prefix = f"{name}="
+    for line in lines:
+        raw = line.strip().removeprefix("export ")
+        if not raw.startswith(prefix):
+            continue
+        value = raw.split("=", 1)[1].strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+            return value[1:-1]
+        return value
+    return ""
 
 
 def mask_text(text: str, secret: str | None) -> str:

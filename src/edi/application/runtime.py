@@ -21,9 +21,22 @@ from edi.agent.tools import Observation, ToolHost
 from edi.application.model_gateway import failure_for, propose_for_task
 from edi.application.secrets import stored_secret
 from edi.application.state import TrustedState, set_task_status
-from edi.application.workspace import list_workspace, stage_workspace
+from edi.application.workspace import (
+    list_workspace,
+    publish_observed_count,
+    stage_workspace,
+)
 from edi.domain.canonical import canonical_bytes
-from edi.domain.models import AuditEvent, Execution, Task, TaskStatus
+from edi.domain.errors import DomainError
+from edi.domain.ids import parse_relative_path
+from edi.domain.models import (
+    AuditEvent,
+    Execution,
+    FailureClassification,
+    Task,
+    TaskStatus,
+)
+from edi.environment.linux_workspace.adapter import CommitReceipt, WorkspaceDenied
 from edi.model_gateway.adapter import (
     ModelError,
     ProviderTransport,
@@ -37,6 +50,7 @@ from edi.model_gateway.budget import (
     PriceSnapshot,
     TokenCeiling,
 )
+from edi.model_gateway.openai import OpenAIChatTransport
 from edi.persistence.sqlite.repositories import StoredTask
 from edi.persistence.sqlite.store import PersistenceError, transaction
 
@@ -85,9 +99,11 @@ def workspace_host(
     stage_root: Path,
     now: datetime,
     task_id: str | None = None,
+    *,
+    clock: Callable[[], datetime] | None = None,
 ) -> ToolHost:
     """Bind the two registered tools to the live workspace grant."""
-    return _WorkspaceHost(state, grant_id, stage_root, now, task_id)
+    return _WorkspaceHost(state, grant_id, stage_root, now, task_id, clock)
 
 
 @dataclass(frozen=True)
@@ -96,6 +112,8 @@ class StructuredRun:
 
     task_id: str
     result: LoopResult
+    output_path: str | None = None
+    output_digest: str | None = None
 
 
 class _GatewayProposal:
@@ -135,7 +153,7 @@ class _GatewayProposal:
                 self._state,
                 self._ledger,
                 self._grant_id,
-                self._request,
+                _model_prompt(self._request, self._relative),
                 self._price,
                 self._ceiling,
                 self._transport,
@@ -159,9 +177,11 @@ class _GatewayProposal:
         return _proposal_text(tool, path, self._relative)
 
 
-def default_transport() -> ProviderTransport:
-    """The transport used when the caller does not inject one."""
-    return RefusingTransport()
+def default_transport(secret: str | None = None) -> ProviderTransport:
+    """Send with the pinned host transport only when a secret is stored."""
+    if secret is None or secret == "":
+        return RefusingTransport()
+    return OpenAIChatTransport()
 
 
 def gateway_proposal(
@@ -208,10 +228,14 @@ def run_structured_task(
     price: PriceSnapshot | None = None,
     ceiling: TokenCeiling | None = None,
     transport: ProviderTransport | None = None,
+    output: str | None = None,
 ) -> StructuredRun:
     """Run one granted file through the injected gateway."""
     moment = _live_clock if clock is None else clock
     task = create_task(state, grant_id, request, now=now)
+    destination = _destination(state, grant_id, task, output, moment)
+    if isinstance(destination, StructuredRun):
+        return destination
     flag = OperatorCancel(
         requested=cancel, observe=lambda: _row_cancelled(state, task.id)
     )
@@ -228,18 +252,31 @@ def run_structured_task(
         ceiling=ceiling,
         transport=transport,
     )
+    published: list[CommitReceipt] = []
+    commit: Callable[[LoopResult], LoopResult] | None = None
+    if isinstance(destination, str):
+        commit = _bind_publish(state, grant_id, task.id, destination, moment, published)
     result = run_task(
         state,
         task.id,
         source,
         workspace_host(
-            state, grant_id, state.state_dir / "stage" / task.id, now, task.id
+            state,
+            grant_id,
+            state.state_dir / "stage" / task.id,
+            now,
+            task.id,
+            clock=moment,
         ),
         flag,
         started_at=now,
         clock=moment,
+        publish=commit,
     )
-    return StructuredRun(task.id, result)
+    if published == []:
+        return StructuredRun(task.id, result)
+    receipt = published[0]
+    return StructuredRun(task.id, result, receipt.relative_path, receipt.digest)
 
 
 def cancel_task(state: TrustedState, task_id: str, *, now: datetime) -> StoredTask:
@@ -268,6 +305,7 @@ def run_task(
     *,
     started_at: datetime,
     clock: Callable[[], datetime],
+    publish: Callable[[LoopResult], LoopResult] | None = None,
 ) -> LoopResult:
     """Run until the host stops, then store the outcome. No evolution row is written."""
     begin_task(state, task_id, now=clock())
@@ -296,6 +334,8 @@ def run_task(
             )
 
     result = run_loop(source, host, cancel, record, started_at=started_at, clock=clock)
+    if result.status is TaskStatus.succeeded and publish is not None:
+        result = publish(result)
     _finish(state, task_id, result, clock())
     return result
 
@@ -345,12 +385,14 @@ class _WorkspaceHost:
         stage_root: Path,
         now: datetime,
         task_id: str | None,
+        clock: Callable[[], datetime] | None,
     ) -> None:
         self._state = state
         self._grant_id = grant_id
         self._stage_root = stage_root
         self._now = now
         self._task_id = task_id
+        self._clock = clock
         self._count = 0
 
     def list_names(self, relative: str) -> tuple[str, ...]:
@@ -358,7 +400,7 @@ class _WorkspaceHost:
             self._state,
             self._grant_id,
             relative,
-            now=self._now,
+            now=self._moment(),
             task_id=self._task_id,
         )
 
@@ -371,13 +413,148 @@ class _WorkspaceHost:
             self._grant_id,
             [relative],
             dest,
-            now=self._now,
+            now=self._moment(),
             task_id=self._task_id,
         )
         target = dest / relative
         if ".." in Path(relative).parts or not target.is_relative_to(dest):
             raise OSError("staged path left the stage directory")
         return target.read_text(encoding="utf-8")
+
+    def _moment(self) -> datetime:
+        if self._clock is None:
+            return self._now
+        return self._clock()
+
+
+def _destination(
+    state: TrustedState,
+    grant_id: str,
+    task: Task,
+    output: str | None,
+    clock: Callable[[], datetime],
+) -> str | StructuredRun | None:
+    """Refuse a commit the grant does not allow before any provider send."""
+    if output is None:
+        return None
+    try:
+        checked = parse_relative_path(output)
+    except DomainError:
+        return _close_early(
+            state, task, FailureClassification.permission_denied, "outside_grant", clock
+        )
+    stored = state.permissions.get(state.connection, grant_id)
+    if "commit_output" not in stored.grant.actions:
+        return _close_early(
+            state,
+            task,
+            FailureClassification.permission_denied,
+            "operation_denied",
+            clock,
+        )
+    return checked
+
+
+def _close_early(
+    state: TrustedState,
+    task: Task,
+    classification: FailureClassification,
+    reason: str,
+    clock: Callable[[], datetime],
+) -> StructuredRun:
+    """Fail a created task before the gateway is asked."""
+    moment = clock()
+    begin_task(state, task.id, now=moment)
+    with transaction(state.connection):
+        state.audit.append(
+            state.connection,
+            _event(
+                state,
+                "workspace.denied",
+                "application",
+                task.id,
+                moment,
+                {"reason": reason},
+            ),
+            secret=stored_secret(state.state_dir),
+        )
+    result = LoopResult(TaskStatus.failed, 0, classification, False, (), None)
+    _finish(state, task.id, result, clock())
+    return StructuredRun(task.id, result)
+
+
+def _bind_publish(
+    state: TrustedState,
+    grant_id: str,
+    task_id: str,
+    relative_dest: str,
+    clock: Callable[[], datetime],
+    published: list[CommitReceipt],
+) -> Callable[[LoopResult], LoopResult]:
+    """Bind one destination so the loop can commit before it succeeds."""
+
+    def publish(result: LoopResult) -> LoopResult:
+        return _publish_count(
+            state, grant_id, task_id, result, relative_dest, clock, published
+        )
+
+    return publish
+
+
+def _publish_count(
+    state: TrustedState,
+    grant_id: str,
+    task_id: str,
+    result: LoopResult,
+    relative_dest: str,
+    clock: Callable[[], datetime],
+    published: list[CommitReceipt],
+) -> LoopResult:
+    """Commit the observed count. A refusal leaves the task failed."""
+    if result.records is None:
+        return _failed_result(result, FailureClassification.environment_failure)
+    try:
+        receipt = publish_observed_count(
+            state,
+            grant_id,
+            result.records,
+            relative_dest,
+            now=clock(),
+            task_id=task_id,
+        )
+    except WorkspaceDenied as exc:
+        if exc.reason in {"expired", "revoked", "operation_denied"}:
+            classification = FailureClassification.permission_denied
+        else:
+            classification = FailureClassification.environment_failure
+        return _failed_result(result, classification)
+    except (DomainError, OSError):
+        return _failed_result(result, FailureClassification.environment_failure)
+    published.append(receipt)
+    return result
+
+
+def _failed_result(
+    result: LoopResult, classification: FailureClassification
+) -> LoopResult:
+    return LoopResult(
+        TaskStatus.failed,
+        result.calls,
+        classification,
+        False,
+        result.names,
+        result.records,
+    )
+
+
+def _model_prompt(request: str, relative: str) -> str:
+    """Name the two tools and the operator file. File bytes stay out."""
+    return (
+        f"{request}\n"
+        "tool must be workspace.list or structured.summarize. "
+        "workspace.list uses an empty path. "
+        f"structured.summarize uses path {relative}."
+    )
 
 
 def _proposal_text(tool: str, path: str, allowed: str) -> str:

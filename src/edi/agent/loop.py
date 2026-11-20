@@ -105,6 +105,9 @@ def run_loop(
                 names,
                 records,
             )
+        status = host_stop(step, started_at, clock(), cancel.stopped())
+        if status is not None:
+            return LoopResult(status, calls, None, False, names, records)
         observation = dispatch(raw, host)
         duration_ms = _duration_ms(started, clock())
         calls += 1

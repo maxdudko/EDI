@@ -410,7 +410,10 @@ def _proposal_payload(prompt: str, model_id: str, limit: int) -> dict[str, objec
                 "properties": {
                     "path": {"type": "string"},
                     "schema_version": {"type": "integer"},
-                    "tool": {"type": "string"},
+                    "tool": {
+                        "type": "string",
+                        "enum": ["structured.summarize", "workspace.list"],
+                    },
                 },
                 "required": ["schema_version", "tool", "path"],
                 "additionalProperties": False,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ from edi.application.state import open_state
 from edi.application.workspace import list_workspace_grants
 from edi.cli import main as cli_main
 from edi.cli.main import main
+from edi.domain.canonical import canonical_bytes
 from edi.model_gateway.adapter import ProviderResponse
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -78,7 +80,7 @@ def test_structured_task_and_redacted_inspection(
     install_secret(state, MARKER)
     _write_price(tmp_path / "config")
     script = _RunScript()
-    monkeypatch.setattr(cli_main, "default_transport", lambda: script)
+    monkeypatch.setattr(cli_main, "default_transport", lambda _secret: script)
     root = tmp_path / "workspace" / "logs"
     root.mkdir(parents=True)
     shutil.copy(RECORDS, root / "records.jsonl")
@@ -213,6 +215,216 @@ def test_cancel_command_stops_a_created_task_and_keeps_interrupted(
     assert "status: cancelled" not in interrupted
 
 
+def test_output_commit_and_the_refusals_around_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    state = tmp_path / "state"
+    assert _run(tmp_path, ["init"], capsys)[0] == 0
+    install_secret(state, MARKER)
+    _write_price(tmp_path / "config")
+    root = tmp_path / "workspace" / "logs"
+    root.mkdir(parents=True)
+    shutil.copy(RECORDS, root / "records.jsonl")
+    original = (root / "records.jsonl").read_bytes()
+    kept = b"keep-existing"
+    (root / "summary.json").write_bytes(kept)
+    script = _RepeatScript()
+    monkeypatch.setattr(cli_main, "default_transport", lambda _secret: script)
+    code, granted, _err = _run(
+        tmp_path,
+        [
+            "workspace",
+            "grant",
+            "workspace/logs",
+            "--read",
+            "--stage-input",
+            "--commit-output",
+        ],
+        capsys,
+    )
+    assert code == 0
+    grant_id = _value(granted, "grant_id")
+    code, blocked, _err = _run(
+        tmp_path,
+        [
+            "task",
+            "run",
+            "Summarize records",
+            "--grant",
+            grant_id,
+            "--file",
+            "records.jsonl",
+            "--output",
+            "summary.json",
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert "status: failed" in blocked
+    assert (root / "summary.json").read_bytes() == kept
+    assert (root / "records.jsonl").read_bytes() == original
+    (root / "summary.json").unlink()
+    code, ran, _err = _run(
+        tmp_path,
+        [
+            "task",
+            "run",
+            "Summarize records",
+            "--grant",
+            grant_id,
+            "--file",
+            "records.jsonl",
+            "--output",
+            "summary.json",
+        ],
+        capsys,
+    )
+    body = canonical_bytes({"records": 2, "schema_version": 1})
+    assert code == 0
+    assert "status: succeeded" in ran
+    assert "output: summary.json" in ran
+    assert f"digest: {hashlib.sha256(body).hexdigest()}" in ran
+    assert (root / "summary.json").read_bytes() == body
+    assert (root / "records.jsonl").read_bytes() == original
+    assert script.calls == 4
+
+
+def test_missing_commit_action_does_not_send(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    state = tmp_path / "state"
+    assert _run(tmp_path, ["init"], capsys)[0] == 0
+    install_secret(state, MARKER)
+    _write_price(tmp_path / "config")
+    root = tmp_path / "workspace" / "logs"
+    root.mkdir(parents=True)
+    shutil.copy(RECORDS, root / "records.jsonl")
+    script = _RunScript()
+    monkeypatch.setattr(cli_main, "default_transport", lambda _secret: script)
+    code, granted, _err = _run(
+        tmp_path,
+        ["workspace", "grant", "workspace/logs", "--read", "--stage-input"],
+        capsys,
+    )
+    assert code == 0
+    code, ran, _err = _run(
+        tmp_path,
+        [
+            "task",
+            "run",
+            "Summarize records",
+            "--grant",
+            _value(granted, "grant_id"),
+            "--file",
+            "records.jsonl",
+            "--output",
+            "summary.json",
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert "status: failed" in ran
+    assert "denial: operation_denied" in ran
+    assert script.calls == 0
+    assert not (root / "summary.json").exists()
+
+
+def test_denied_task_exits_nonzero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    state = tmp_path / "state"
+    assert _run(tmp_path, ["init"], capsys)[0] == 0
+    install_secret(state, MARKER)
+    _write_price(tmp_path / "config")
+    root = tmp_path / "workspace" / "logs"
+    root.mkdir(parents=True)
+    shutil.copy(RECORDS, root / "records.jsonl")
+    script = _FileScript("../outside.txt")
+    monkeypatch.setattr(cli_main, "default_transport", lambda _secret: script)
+    code, granted, _err = _run(
+        tmp_path,
+        ["workspace", "grant", "workspace/logs", "--read", "--stage-input"],
+        capsys,
+    )
+    assert code == 0
+    code, ran, _err = _run(
+        tmp_path,
+        [
+            "task",
+            "run",
+            "Summarize records",
+            "--grant",
+            _value(granted, "grant_id"),
+            "--file",
+            "../outside.txt",
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert "status: failed" in ran
+
+
+def test_expires_at_is_shown_and_a_past_expiry_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "workspace" / "logs"
+    root.mkdir(parents=True)
+    assert _run(tmp_path, ["init"], capsys)[0] == 0
+    before = _grant_count(tmp_path)
+    code, _out, err = _run(
+        tmp_path,
+        [
+            "workspace",
+            "grant",
+            "workspace/logs",
+            "--read",
+            "--expires-at",
+            "2020-01-01T00:00:00+00:00",
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert "expired" in err
+    assert _grant_count(tmp_path) == before
+    code, _out, err = _run(
+        tmp_path,
+        [
+            "workspace",
+            "grant",
+            "workspace/logs",
+            "--read",
+            "--expires-at",
+            "2099-01-01T00:00:00",
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert "timezone" in err
+    assert _grant_count(tmp_path) == before
+    code, granted, _err = _run(
+        tmp_path,
+        [
+            "workspace",
+            "grant",
+            "workspace/logs",
+            "--read",
+            "--expires-at",
+            "2099-01-01T00:00:00+00:00",
+        ],
+        capsys,
+    )
+    assert code == 0
+    assert "expires_at: 2099-01-01T00:00:00+00:00" in granted
+    code, listed, _err = _run(tmp_path, ["workspace", "list"], capsys)
+    assert code == 0
+    assert "expires_at: 2099-01-01T00:00:00+00:00" in listed
+    assert "state: active" in listed
+
+
 def _run(
     tmp_path: Path, argv: list[str], capsys: pytest.CaptureFixture[str]
 ) -> tuple[int, str, str]:
@@ -269,6 +481,41 @@ def _write_price(config: Path) -> None:
             }
         ),
     )
+
+
+class _RepeatScript:
+    def __init__(self) -> None:
+        self.payloads: list[Mapping[str, object]] = []
+
+    def complete(
+        self, payload: Mapping[str, object], *, secret: str
+    ) -> ProviderResponse:
+        self.payloads.append(payload)
+        if secret != MARKER:
+            raise AssertionError("secret was not passed to the transport")
+        tool = (
+            "workspace.list" if len(self.payloads) % 2 == 1 else "structured.summarize"
+        )
+        path = "" if tool == "workspace.list" else "records.jsonl"
+        return _proposal(tool, path)
+
+    @property
+    def calls(self) -> int:
+        return len(self.payloads)
+
+
+class _FileScript:
+    def __init__(self, relative: str) -> None:
+        self.payloads: list[Mapping[str, object]] = []
+        self._relative = relative
+
+    def complete(
+        self, payload: Mapping[str, object], *, secret: str
+    ) -> ProviderResponse:
+        self.payloads.append(payload)
+        tool = "workspace.list" if len(self.payloads) == 1 else "structured.summarize"
+        path = "" if tool == "workspace.list" else self._relative
+        return _proposal(tool, path)
 
 
 class _RunScript:

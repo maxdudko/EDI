@@ -8,6 +8,7 @@ Rates, when present, are a price snapshot. They cannot raise a cap.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
@@ -105,6 +106,49 @@ def config_path(directory: Path) -> Path:
 def dump_config(config: LocalConfig) -> bytes:
     payload = config.model_dump(mode="json", exclude_none=True)
     return canonical_bytes(payload) + b"\n"
+
+
+def pinned_rates_path() -> Path:
+    """The P0-07 price snapshot. A packaged install may not contain this file."""
+    return (
+        Path(__file__).resolve().parents[3]
+        / "tests"
+        / "fixtures"
+        / "provider"
+        / "gpt_5_6_luna.json"
+    )
+
+
+def load_pinned_rates() -> dict[str, object] | None:
+    """Return the pinned snapshot, or None when the fixture file is absent."""
+    path = pinned_rates_path()
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return payload
+
+
+def fill_empty_rates(config: LocalConfig, pin: Mapping[str, object]) -> LocalConfig:
+    """Fill blank price fields from a snapshot. A non-empty choice stays."""
+    updates: dict[str, object] = {}
+    if config.provider == "":
+        updates["provider"] = str(pin["provider"])
+    if config.model_id == "":
+        updates["model_id"] = str(pin["model_id"])
+    if config.usd_per_million_input is None:
+        updates["usd_per_million_input"] = Decimal(str(pin["usd_per_million_input"]))
+    if config.usd_per_million_output is None:
+        updates["usd_per_million_output"] = Decimal(str(pin["usd_per_million_output"]))
+    if config.price_quoted_on == "":
+        updates["price_quoted_on"] = str(pin["quoted_on"])
+    if updates == {}:
+        return config
+    return config.model_copy(update=updates)
 
 
 def price_from_config(config: LocalConfig) -> PriceSnapshot | None:

@@ -9,7 +9,12 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from edi.application.config import LocalConfig, price_from_config
+from edi.application.config import (
+    LocalConfig,
+    fill_empty_rates,
+    load_pinned_rates,
+    price_from_config,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "config" / "edi.example.toml"
@@ -75,6 +80,20 @@ def test_non_positive_price_rate_is_rejected(rate: str) -> None:
     payload["usd_per_million_output"] = "1.20"
     with pytest.raises(ValidationError):
         LocalConfig.model_validate(payload)
+
+
+def test_empty_rates_take_the_pin_and_a_provider_stays() -> None:
+    pin = load_pinned_rates()
+    assert pin is not None
+    filled = fill_empty_rates(LocalConfig(schema_version=1), pin)
+    assert filled.provider == "openai"
+    assert filled.model_id == "gpt-5.6-luna"
+    assert filled.usd_per_million_input == Decimal("0.20")
+    assert filled.usd_per_million_output == Decimal("1.20")
+    assert filled.price_quoted_on == "2026-11-13"
+    kept = fill_empty_rates(LocalConfig(schema_version=1, provider="other"), pin)
+    assert kept.provider == "other"
+    assert kept.model_id == "gpt-5.6-luna"
 
 
 def test_complete_price_snapshot_is_not_zero() -> None:

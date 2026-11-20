@@ -7,6 +7,7 @@ or tools, and they do not call a provider.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -15,8 +16,11 @@ from pathlib import Path
 from edi.application.config import (
     ConfigError,
     config_path,
+    fill_empty_rates,
     load_config,
+    load_pinned_rates,
     price_from_config,
+    save_config,
 )
 from edi.application.identity import (
     IdentityError,
@@ -33,7 +37,12 @@ from edi.application.inspection import (
 )
 from edi.application.paths import LayoutError, config_dir, migration_dir, state_dir
 from edi.application.runtime import cancel_task, default_transport, run_structured_task
-from edi.application.secrets import mask_text, secret_status, stored_secret
+from edi.application.secrets import (
+    ensure_provider_secret,
+    mask_text,
+    secret_status,
+    stored_secret,
+)
 from edi.application.state import TrustedState, open_state
 from edi.application.workspace import (
     grant_workspace,
@@ -44,6 +53,7 @@ from edi.audit.trace import EventView, TaskTrace
 from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError
 from edi.environment.linux_workspace.adapter import WorkspaceDenied
+from edi.model_gateway.budget import PriceSnapshot
 from edi.persistence.sqlite.store import PersistenceError
 
 
@@ -80,6 +90,11 @@ def build_parser() -> argparse.ArgumentParser:
     grant.add_argument("--stage-input", action="store_true")
     grant.add_argument("--commit-output", action="store_true")
     grant.add_argument("--disclose", action="store_true")
+    grant.add_argument(
+        "--expires-at",
+        default=None,
+        help="Timezone-aware expiry. An expiry at or before now is refused.",
+    )
     _locations(grant)
     listed = workspace_commands.add_parser(
         "list", help="Show grant scope and permission state."
@@ -95,6 +110,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--grant", required=True)
     run.add_argument("--file", required=True)
     run.add_argument("--cancel", action="store_true")
+    run.add_argument(
+        "--output",
+        default=None,
+        help="Relative path for the host-written count. Requires commit-output.",
+    )
     _locations(run)
     show = task_commands.add_parser("show", help="Show one task outcome.")
     show.add_argument("task_id")
@@ -307,11 +327,23 @@ def _workspace_command(
     moment = _now()
     try:
         if args.workspace_command == "grant":
+            expires = _expiry(args.expires_at)
+            if isinstance(expires, str):
+                return _fail(state, expires)
             grant = grant_workspace(
-                opened, str(args.path), _actions(args), cwd=Path.cwd(), now=moment
+                opened,
+                str(args.path),
+                _actions(args),
+                cwd=Path.cwd(),
+                now=moment,
+                expires_at=expires,
             )
             payload = _grant_payload(
-                grant.id, grant.resource_scope, grant.actions, "active"
+                grant.id,
+                grant.resource_scope,
+                grant.actions,
+                "active",
+                grant.expires_at,
             )
             _emit(state, _grant_text(payload), args.json, payload)
             return 0
@@ -323,6 +355,7 @@ def _workspace_command(
                     item.grant.resource_scope,
                     item.grant.actions,
                     item.state,
+                    item.grant.expires_at,
                 )
                 for item in views
             ]
@@ -349,6 +382,8 @@ def _task_command(
     moment = _now()
     try:
         if args.task_command == "run":
+            ensure_provider_secret(state, os.environ, Path.cwd() / ".env")
+            output = None if args.output is None else str(args.output)
             ran = run_structured_task(
                 opened,
                 str(args.grant),
@@ -357,13 +392,22 @@ def _task_command(
                 cancel=bool(args.cancel),
                 now=moment,
                 clock=_now,
-                price=price_from_config(load_config(config_path(config))),
-                transport=default_transport(),
+                price=_task_price(config),
+                transport=default_transport(stored_secret(state)),
+                output=output,
             )
             trace = inspect_task(opened, ran.task_id)
-            payload = _run_payload(ran.task_id, ran.result.records, trace)
+            payload = _run_payload(
+                ran.task_id,
+                ran.result.records,
+                trace,
+                ran.output_path,
+                ran.output_digest,
+            )
             _emit(state, _run_text(payload), args.json, payload)
-            return 0
+            if trace.status in {"succeeded", "cancelled"}:
+                return 0
+            return 1
         if args.task_command == "show":
             trace = inspect_task(opened, str(args.task_id))
             payload = _show_payload(trace)
@@ -390,6 +434,18 @@ def _task_command(
     except (WorkspaceDenied, PersistenceError, DomainError, ConfigError) as exc:
         return _fail(state, str(exc))
     return 1
+
+
+def _task_price(config: Path) -> PriceSnapshot | None:
+    path = config_path(config)
+    local = load_config(path)
+    pin = load_pinned_rates()
+    if pin is not None:
+        filled = fill_empty_rates(local, pin)
+        if filled != local:
+            save_config(path, filled)
+            local = filled
+    return price_from_config(local)
 
 
 def _all_events(opened: TrustedState, task_id: str) -> tuple[EventView, ...]:
@@ -427,31 +483,60 @@ def _actions(args: argparse.Namespace) -> list[str]:
     return actions
 
 
+def _expiry(value: object) -> datetime | str | None:
+    """Parse a timezone-aware expiry. A string result is the operator message."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or value == "":
+        return "expires_at is not a timestamp"
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return "expires_at is not a timestamp"
+    if parsed.tzinfo is None:
+        return "expires_at must include a timezone"
+    return parsed
+
+
 def _grant_payload(
-    grant_id: str, scope: str, actions: list[str], state: str
+    grant_id: str,
+    scope: str,
+    actions: list[str],
+    state: str,
+    expires_at: datetime | None = None,
 ) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "actions": list(actions),
         "grant_id": grant_id,
         "scope": scope,
         "state": state,
     }
+    if expires_at is not None:
+        payload["expires_at"] = expires_at.isoformat()
+    return payload
 
 
 def _grant_text(payload: dict[str, object]) -> str:
     actions = payload["actions"]
     assert isinstance(actions, list)
     shown = ",".join(str(item) for item in actions)
-    return (
+    text = (
         f"grant_id: {payload['grant_id']}\n"
         f"scope: {payload['scope']}\n"
         f"actions: {shown}\n"
         f"state: {payload['state']}\n"
     )
+    if "expires_at" in payload:
+        text += f"expires_at: {payload['expires_at']}\n"
+    return text
 
 
 def _run_payload(
-    task_id: str, records: int | None, trace: TaskTrace
+    task_id: str,
+    records: int | None,
+    trace: TaskTrace,
+    output_path: str | None = None,
+    output_digest: str | None = None,
 ) -> dict[str, object]:
     usage, estimated = _usage(trace)
     payload: dict[str, object] = {
@@ -463,6 +548,9 @@ def _run_payload(
     }
     if estimated is not None:
         payload["estimated_usd"] = estimated
+    if output_path is not None and output_digest is not None:
+        payload["digest"] = output_digest
+        payload["output"] = output_path
     return payload
 
 
@@ -474,6 +562,9 @@ def _run_text(payload: dict[str, object]) -> str:
         _usage_line(payload),
         f"denial: {payload['denial']}",
     ]
+    if "output" in payload:
+        lines.append(f"output: {payload['output']}")
+        lines.append(f"digest: {payload['digest']}")
     return "\n".join(lines) + "\n"
 
 

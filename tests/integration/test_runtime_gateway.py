@@ -56,7 +56,11 @@ def test_deadline_stops_before_the_second_send(tmp_path: Path) -> None:
         transport=script,
     )
     assert script.sent == 1
-    assert "beta-record" not in json.dumps(script.payloads)
+    encoded = json.dumps(script.payloads)
+    assert "beta-record" not in encoded
+    assert "workspace.list" in encoded
+    assert "structured.summarize" in encoded
+    assert "records.jsonl" in encoded
     assert run.result.status is TaskStatus.budget_exceeded
     assert run.result.calls == 0
     assert run.result.authorizes_skill is False

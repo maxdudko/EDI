@@ -383,6 +383,17 @@ def test_proposal_ignores_status_and_omits_file_text() -> None:
     )
     assert result.parsed == {"schema_version": 1, "tool": "workspace.list", "path": ""}
     encoded = json.dumps(script.payloads[0])
+    schema = script.payloads[0]["response_format"]
+    assert isinstance(schema, dict)
+    document = schema["json_schema"]
+    assert isinstance(document, dict)
+    body = document["schema"]
+    assert isinstance(body, dict)
+    properties = body["properties"]
+    assert isinstance(properties, dict)
+    tool = properties["tool"]
+    assert isinstance(tool, dict)
+    assert tool["enum"] == ["structured.summarize", "workspace.list"]
     assert KEY not in encoded
     assert "restricted-note-body" not in encoded
     assert "[redacted]" in encoded

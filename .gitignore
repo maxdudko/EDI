@@ -28,3 +28,5 @@ credentials.json
 secrets.toml
 *.pem
 *.key
+
+workspace

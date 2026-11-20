@@ -179,6 +179,66 @@ def test_restart_keeps_the_task_and_grant(
     reopened.close()
 
 
+def test_later_revoke_writes_no_output(tmp_path: Path) -> None:
+    state = _open(tmp_path)
+    root = _bind(tmp_path)
+    original = (root / "records.jsonl").read_bytes()
+    grant = create_workspace_grant(
+        state,
+        root,
+        "workspace/logs",
+        ("read", "stage_input", "commit_output"),
+        actor="operator",
+        now=NOW,
+    )
+    later = NOW + timedelta(minutes=1)
+    current = {"at": NOW}
+
+    class _Clock:
+        def __call__(self) -> datetime:
+            return current["at"]
+
+    class _RevokeOnSecond:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(
+            self, payload: Mapping[str, object], *, secret: str
+        ) -> ProviderResponse:
+            self.calls += 1
+            tool = "workspace.list" if self.calls == 1 else "structured.summarize"
+            path = "" if tool == "workspace.list" else "records.jsonl"
+            if self.calls == 2:
+                current["at"] = later
+                revoke_workspace_grant(state, grant.id, now=later)
+            return ProviderResponse(
+                _proposal_body(tool, path),
+                model_id="gpt-5.6-luna",
+                input_tokens=1,
+                output_tokens=1,
+            )
+
+    run = run_structured_task(
+        state,
+        grant.id,
+        "Summarize the records",
+        "records.jsonl",
+        cancel=False,
+        now=NOW,
+        clock=_Clock(),
+        price=_published(),
+        transport=_RevokeOnSecond(),
+        output="summary.json",
+    )
+    view = _view(run, state)
+    assert view["status"] == "failed"
+    assert view["authorizes_skill"] is False
+    assert view["denial"] == "revoked"
+    assert not (root / "summary.json").exists()
+    assert (root / "records.jsonl").read_bytes() == original
+    state.close()
+
+
 def _run_file(
     state: TrustedState, grant_id: str, relative: str, now: datetime
 ) -> StructuredRun:

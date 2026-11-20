@@ -108,6 +108,29 @@ def test_deadline_stops_before_a_provider_call() -> None:
     assert host_stop(0, NOW, NOW + TASK_WALL_CLOCK, False) is TaskStatus.budget_exceeded
 
 
+def test_cancel_during_propose_does_not_dispatch() -> None:
+    cancel = OperatorCancel()
+    host = _Names()
+
+    class _During:
+        def propose(self, step: int) -> str:
+            cancel.requested = True
+            return '{"tool":"workspace.list","arguments":{}}'
+
+    result = run_loop(
+        _During(),
+        host,
+        cancel,
+        lambda _step, _observation, _duration: None,
+        started_at=NOW,
+        clock=lambda: NOW,
+    )
+    assert host.calls == 0
+    assert result.status is TaskStatus.cancelled
+    assert result.calls == 0
+    assert result.authorizes_skill is False
+
+
 def test_operator_cancel_is_not_cleared_by_the_provider() -> None:
     cancel = OperatorCancel(requested=True)
     script = _Clear(cancel)
@@ -142,7 +165,7 @@ def test_dispatch_duration_is_recorded() -> None:
         started_at=NOW,
         clock=clock,
     )
-    assert seen == [5]
+    assert seen == [10]
 
 
 def test_shell_and_unknown_tools_do_not_touch_the_host() -> None:

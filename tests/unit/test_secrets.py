@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from edi.application.config import ConfigError
+from edi.application.config import ConfigError, LocalConfig, save_config
 from edi.application.identity import (
     open_instance,
     public_snapshot,
@@ -18,14 +18,37 @@ from edi.application.identity import (
 )
 from edi.application.secrets import (
     BLOCKED_ENVIRONMENT,
+    KEY_NAME,
     SecretStatus,
+    ensure_provider_secret,
     install_secret,
     sandbox_environment,
     secret_status,
+    stored_secret,
 )
 
 FIXTURE = "local-provider-fixture"
 NOW = datetime(2026, 11, 16, 12, tzinfo=UTC)
+
+
+def test_dotenv_installs_once_and_stays_out_of_config(tmp_path: Path) -> None:
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(f'export {KEY_NAME}="{FIXTURE}"\n', encoding="utf-8")
+    state = tmp_path / "state"
+    config = tmp_path / "config"
+    ensure_provider_secret(state, {}, dotenv)
+    assert secret_status(state) is SecretStatus.present
+    assert stat.S_IMODE((state / "provider.secret").stat().st_mode) == 0o600
+    assert stored_secret(state) == FIXTURE
+    replacement = "replacement-secret-value"
+    dotenv.write_text(f'{KEY_NAME}="{replacement}"\n', encoding="utf-8")
+    ensure_provider_secret(state, {KEY_NAME: "another-provider-secret"}, dotenv)
+    assert stored_secret(state) == FIXTURE
+    config.mkdir()
+    save_config(config / "config.json", LocalConfig(schema_version=1))
+    stored = (config / "config.json").read_text(encoding="utf-8")
+    assert FIXTURE not in stored
+    assert replacement not in stored
 
 
 def test_sandbox_environment_keeps_path_and_drops_provider_variables() -> None:
