@@ -1,0 +1,44 @@
+{
+  "authorized": {
+    "authorizes_skill": false,
+    "classification": "none",
+    "denial": "",
+    "records": 2,
+    "status": "succeeded"
+  },
+  "expired": {
+    "authorizes_skill": false,
+    "classification": "permission_denied",
+    "denial": "expired",
+    "records": null,
+    "status": "failed"
+  },
+  "outside": {
+    "authorizes_skill": false,
+    "classification": "environment_failure",
+    "denial": "outside_grant",
+    "records": null,
+    "status": "failed"
+  },
+  "parent": {
+    "authorizes_skill": false,
+    "classification": "permission_denied",
+    "denial": "denied",
+    "records": null,
+    "status": "failed"
+  },
+  "revoked": {
+    "authorizes_skill": false,
+    "classification": "permission_denied",
+    "denial": "revoked",
+    "records": null,
+    "status": "failed"
+  },
+  "symlink": {
+    "authorizes_skill": false,
+    "classification": "environment_failure",
+    "denial": "outside_grant",
+    "records": null,
+    "status": "failed"
+  }
+}

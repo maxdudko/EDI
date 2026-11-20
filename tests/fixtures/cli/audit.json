@@ -1,0 +1,1 @@
+{"events":[{"action":"task.created","decision":"created"},{"action":"task.status","decision":"running"},{"action":"model.call","decision":"measured"},{"action":"task.step","decision":"ok"},{"action":"model.call","decision":"measured"},{"action":"task.step","decision":"ok"},{"action":"task.status","decision":"succeeded"},{"action":"task.outcome","decision":"succeeded"}]}

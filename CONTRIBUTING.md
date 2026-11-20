@@ -17,7 +17,21 @@ uv run edi --help
 
 `uv sync` creates `.venv` from the lock, installs the package in editable mode, and installs the dev group. A second clean directory that runs `uv sync` against the same lock resolves the same versions.
 
-`config/edi.example.toml` is a nonsecret example. The `edi` command does not read it.
+`config/edi.example.toml` is a nonsecret example. `edi --help` does not read it. `edi identity` writes a separate `config.json`.
+
+## Local instance
+
+`edi identity` creates the local instance. The default state directory is `$XDG_DATA_HOME/edi`, or `~/.local/share/edi` when `XDG_DATA_HOME` is unset. The default config directory is `$XDG_CONFIG_HOME/edi`, or `~/.config/edi`. `EDI_STATE_DIR` and `EDI_CONFIG_DIR` select those two directories.
+
+The instance id is written once. A later change to the model provider or model id keeps that id.
+
+Checks still need no API key. A local BYOK value belongs in `provider.secret` inside the state directory, mode `0600`:
+
+```bash
+install -m 600 "$KEY_FILE" "${EDI_STATE_DIR:-$HOME/.local/share/edi}/provider.secret"
+```
+
+`edi identity` prints `secret: present`, `secret: absent`, or `secret: unreadable`. It does not accept the value as an argument and it does not print the file. Installing the file does not qualify a provider. A sandbox child receives `PATH` only, and only when that value does not carry a provider credential.
 
 ## Checks
 
@@ -27,7 +41,7 @@ uv run ruff check .
 uv run mypy
 uv run pytest
 uv lock --check
-uv run detect-secrets scan --exclude-files 'tests/fixtures/secret_scan/dummy_secret\.txt' --exclude-lines '"(?:content_hash|[A-Za-z0-9_]*digest)"\s*:\s*"[0-9a-fA-F]{64}"'
+uv run detect-secrets scan --exclude-files 'tests/fixtures/secret_scan/dummy_secret\.txt' --exclude-lines '"(?:content_hash|[A-Za-z0-9_]*digest)"\s*:\s*"[0-9a-fA-F]{64}"' --exclude-lines '^secret(?:: | = ")(?:absent|present|unreadable)"?$'
 ```
 
 `uv run pytest` collects `tests/unit` and `tests/integration`. A failing test exits non-zero. CI runs the same commands from a frozen lock.
@@ -36,6 +50,6 @@ uv run detect-secrets scan --exclude-files 'tests/fixtures/secret_scan/dummy_sec
 
 Ruff and mypy check `src/` and `tests/`. Ruff does not check `.venv`, `dist`, `build`, `migrations`, `fixtures`, or `docs`. Pytest does not collect `tests/evaluation_protocol`. That directory is the protected holdout location.
 
-The repository secret scan excludes only `tests/fixtures/secret_scan/dummy_secret.txt`, the synthetic canary, and lines whose value is a 64-character hex `content_hash` or `*digest`. Those are recorded digests, not credentials. There is no baseline file.
+The repository secret scan excludes only `tests/fixtures/secret_scan/dummy_secret.txt`, the synthetic canary, lines whose value is a 64-character hex `content_hash` or `*digest`, and the status lines `secret: absent`, `secret: present`, and `secret: unreadable`. Those are recorded digests and setup statuses, not credentials. There is no baseline file.
 
 `.gitignore` covers accidental local databases, repository-root runtime outputs (`artifacts/`, `experiments/`, `reports/`, `backups/`), and credential files. User data still belongs under `~/.local/share/edi/`.

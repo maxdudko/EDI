@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "00000000-0000-4000-8000-000000000010",
+  "task_id": "00000000-0000-4000-8000-000000000002",
+  "step": 0,
+  "tool_digest": null,
+  "outcome": "observed",
+  "duration_ms": null,
+  "cost_usd": null
+}

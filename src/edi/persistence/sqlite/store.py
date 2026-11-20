@@ -10,7 +10,8 @@ import os
 import secrets
 import shutil
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -70,6 +71,39 @@ def apply_migrations(connection: sqlite3.Connection, directory: Path) -> None:
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
             (path.name, datetime.now(UTC).isoformat()),
         )
+
+
+def applied_migrations(connection: sqlite3.Connection) -> tuple[str, ...]:
+    """Return applied migration filenames in order. This is the schema report."""
+    names = {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        )
+    }
+    if "schema_migrations" not in names:
+        return ()
+    rows = connection.execute(
+        "SELECT version FROM schema_migrations ORDER BY version"
+    ).fetchall()
+    return tuple(str(row[0]) for row in rows)
+
+
+@contextmanager
+def transaction(connection: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Own one immediate transaction. Repositories do not commit."""
+    if connection.in_transaction:
+        raise PersistenceError("transaction is already open")
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        yield connection
+        connection.execute("COMMIT")
+    except sqlite3.IntegrityError as exc:
+        _rollback(connection)
+        raise PersistenceError("row violates a constraint") from exc
+    except Exception:
+        _rollback(connection)
+        raise
 
 
 def add_skill(connection: sqlite3.Connection, skill_id: str) -> None:

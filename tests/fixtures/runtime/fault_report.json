@@ -1,0 +1,42 @@
+{
+  "budget_steps": {
+    "authorizes_skill": false,
+    "calls": 15,
+    "status": "budget_exceeded"
+  },
+  "cancel": {
+    "authorizes_skill": false,
+    "calls": 0,
+    "status": "cancelled"
+  },
+  "measured": {
+    "authorizes_skill": false,
+    "status": "running",
+    "usage_status": "measured"
+  },
+  "partial": {
+    "authorizes_skill": false,
+    "classification": "environment_failure",
+    "outcome": "partial_json",
+    "status": "failed"
+  },
+  "rate_limit": {
+    "authorizes_skill": false,
+    "calls": 8,
+    "outcome": "over_cap",
+    "status": "budget_exceeded"
+  },
+  "schema": {
+    "authorizes_skill": false,
+    "classification": "environment_failure",
+    "outcome": "schema_invalid",
+    "status": "failed"
+  },
+  "unknown_usage": {
+    "authorizes_skill": false,
+    "calls": 1,
+    "outcome": "unknown_usage",
+    "status": "budget_exceeded",
+    "usage_status": "unknown"
+  }
+}
