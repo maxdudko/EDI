@@ -547,14 +547,20 @@ def _failed_result(
     )
 
 
-def _model_prompt(request: str, relative: str) -> str:
-    """Name the two tools and the operator file. File bytes stay out."""
-    return (
+def _model_prompt(request: str, relative: str, context: str = "") -> str:
+    """Name the two tools and the operator file. File bytes stay out.
+
+    Context is included only when the caller passes a scope's sourced lines.
+    """
+    base = (
         f"{request}\n"
         "tool must be workspace.list or structured.summarize. "
         "workspace.list uses an empty path. "
         f"structured.summarize uses path {relative}."
     )
+    if context == "":
+        return base
+    return f"{base}\n{context}"
 
 
 def _proposal_text(tool: str, path: str, allowed: str) -> str:

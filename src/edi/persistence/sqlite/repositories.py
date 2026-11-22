@@ -37,6 +37,11 @@ _VERSION_COLUMNS = """
     skill_versions.status, skills.purpose, skill_versions.input_schema_digest,
     skill_versions.output_schema_digest, skills.disabled, skill_versions.created_at
 """
+_MEMORY_COLUMNS = """
+    id, edi_instance_id, kind, content, source, scope,
+    created_at, updated_at, expires_at, deleted_at, supersedes_id
+"""
+_MEMORY_KINDS = frozenset({"fact", "lesson", "preference"})
 
 
 @dataclass(frozen=True)
@@ -648,6 +653,117 @@ class SkillRepository:
         return tuple(_registered(row) for row in rows)
 
 
+@dataclass(frozen=True)
+class StoredMemory:
+    """One explicit memory row. Deleted and expired rows stay stored."""
+
+    id: str
+    edi_instance_id: str
+    kind: str
+    content: str
+    source: str
+    scope: str
+    created_at: datetime
+    updated_at: datetime
+    expires_at: datetime | None
+    deleted_at: datetime | None
+    supersedes_id: str | None
+
+
+class MemoryRepository:
+    """Explicit memory rows. Methods do not commit and do not read files."""
+
+    def insert(
+        self,
+        connection: sqlite3.Connection,
+        item: StoredMemory,
+    ) -> None:
+        _memory_identity(item)
+        connection.execute(
+            """
+            INSERT INTO memory_items (
+                id, edi_instance_id, kind, content, source, scope,
+                created_at, updated_at, expires_at, deleted_at, supersedes_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                item.id,
+                item.edi_instance_id,
+                item.kind,
+                item.content,
+                item.source,
+                item.scope,
+                _stamp(item.created_at),
+                _stamp(item.updated_at),
+                _optional_stamp(item.expires_at),
+                _optional_stamp(item.deleted_at),
+                item.supersedes_id,
+            ),
+        )
+
+    def get(
+        self, connection: sqlite3.Connection, instance_id: str, memory_id: str
+    ) -> StoredMemory | None:
+        instance_id = parse_entity_id(instance_id)
+        memory_id = parse_entity_id(memory_id)
+        row = connection.execute(
+            f"""
+            SELECT {_MEMORY_COLUMNS}
+            FROM memory_items
+            WHERE id = ? AND edi_instance_id = ?
+            """,
+            (memory_id, instance_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_memory(row)
+
+    def list_live(
+        self,
+        connection: sqlite3.Connection,
+        instance_id: str,
+        scope: str,
+        *,
+        now: datetime,
+    ) -> tuple[StoredMemory, ...]:
+        """Return one exact scope. Deleted and expired rows are omitted."""
+        instance_id = parse_entity_id(instance_id)
+        rows = connection.execute(
+            f"""
+            SELECT {_MEMORY_COLUMNS}
+            FROM memory_items
+            WHERE edi_instance_id = ?
+              AND scope = ?
+              AND deleted_at IS NULL
+              AND (expires_at IS NULL OR expires_at > ?)
+            ORDER BY created_at, id
+            """,
+            (instance_id, scope, _stamp(now)),
+        ).fetchall()
+        return tuple(_stored_memory(row) for row in rows)
+
+    def mark_deleted(
+        self,
+        connection: sqlite3.Connection,
+        instance_id: str,
+        memory_id: str,
+        *,
+        now: datetime,
+    ) -> None:
+        instance_id = parse_entity_id(instance_id)
+        memory_id = parse_entity_id(memory_id)
+        cursor = connection.execute(
+            """
+            UPDATE memory_items
+            SET deleted_at = ?, updated_at = ?
+            WHERE id = ? AND edi_instance_id = ? AND deleted_at IS NULL
+            """,
+            (_stamp(now), _stamp(now), memory_id, instance_id),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("memory is missing")
+
+
 def reconcile_tasks(
     connection: sqlite3.Connection, *, now: datetime
 ) -> tuple[StoredTask, ...]:
@@ -783,6 +899,33 @@ def _registered(row: tuple[object, ...]) -> RegisteredVersion:
         output_schema_digest=None if row[6] is None else str(row[6]),
         disabled=row[7] == 1,
         created_at=None if created is None else _parse_stamp(str(created)),
+    )
+
+
+def _memory_identity(item: StoredMemory) -> None:
+    parse_entity_id(item.id)
+    parse_entity_id(item.edi_instance_id)
+    if item.supersedes_id is not None:
+        parse_entity_id(item.supersedes_id)
+    if item.kind not in _MEMORY_KINDS:
+        raise PersistenceError("memory kind is not recognized")
+    if item.content == "" or item.source == "" or item.scope == "":
+        raise PersistenceError("memory identity is absent")
+
+
+def _stored_memory(row: tuple[object, ...]) -> StoredMemory:
+    return StoredMemory(
+        id=str(row[0]),
+        edi_instance_id=str(row[1]),
+        kind=str(row[2]),
+        content=str(row[3]),
+        source=str(row[4]),
+        scope=str(row[5]),
+        created_at=_parse_stamp(str(row[6])),
+        updated_at=_parse_stamp(str(row[7])),
+        expires_at=None if row[8] is None else _parse_stamp(str(row[8])),
+        deleted_at=None if row[9] is None else _parse_stamp(str(row[9])),
+        supersedes_id=None if row[10] is None else str(row[10]),
     )
 
 
