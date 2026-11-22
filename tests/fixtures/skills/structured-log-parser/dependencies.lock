@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "skill_id": "structured-log-parser",
+  "version": "0.1.0",
+  "image_digest": "abababababababababababababababababababababababababababababababab",
+  "packages": []
+}
