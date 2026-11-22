@@ -55,6 +55,7 @@ def test_fresh_install_reports_applied_migrations(tmp_path: Path) -> None:
         "0001_activation.sql",
         "0002_trusted_state.sql",
         "0003_workspace_bindings.sql",
+        "0004_skill_registry.sql",
     )
     assert state.connection.execute("PRAGMA journal_mode").fetchone() == ("delete",)
     apply_migrations(state.connection, MIGRATIONS)
@@ -62,6 +63,7 @@ def test_fresh_install_reports_applied_migrations(tmp_path: Path) -> None:
         "0001_activation.sql",
         "0002_trusted_state.sql",
         "0003_workspace_bindings.sql",
+        "0004_skill_registry.sql",
     )
     state.close()
 
@@ -80,6 +82,7 @@ def test_upgrade_from_activation_keeps_the_skill_row(tmp_path: Path) -> None:
         "0001_activation.sql",
         "0002_trusted_state.sql",
         "0003_workspace_bindings.sql",
+        "0004_skill_registry.sql",
     )
     assert connection.execute("SELECT id FROM skills").fetchone() == ("log-parser",)
     connection.close()

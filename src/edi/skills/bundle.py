@@ -6,6 +6,7 @@ Members stay in memory. This module does not extract them onto the host or impor
 from __future__ import annotations
 
 import ast
+import base64
 import hashlib
 import io
 import re
@@ -70,16 +71,29 @@ def validate_package(archive: bytes, image: ReviewedImage) -> ValidatedPackage:
     )
 
 
-def content_digest(members: Mapping[str, bytes]) -> str:
-    """Digest the sorted member map. Tar header bytes are not part of the digest."""
+def canonical_package(members: Mapping[str, bytes]) -> tuple[bytes, str]:
+    """Return the sealed package bytes and their digest.
+
+    Member order follows the path. The body is standard base64 with no line breaks,
+    so the same files always produce the same bytes.
+    """
     body = {
         "schema_version": 1,
         "members": [
-            {"path": path, "sha256": hashlib.sha256(payload).hexdigest()}
+            {
+                "path": path,
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "body": base64.b64encode(payload).decode("ascii"),
+            }
             for path, payload in sorted(members.items())
         ],
     }
-    return seal(body)[1]
+    return seal(body)
+
+
+def content_digest(members: Mapping[str, bytes]) -> str:
+    """Digest the canonical package. Tar header bytes are not part of the digest."""
+    return canonical_package(members)[1]
 
 
 def _members(archive: bytes) -> dict[str, bytes]:
