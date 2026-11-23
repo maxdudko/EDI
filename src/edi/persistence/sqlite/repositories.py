@@ -41,6 +41,13 @@ _MEMORY_COLUMNS = """
     id, edi_instance_id, kind, content, source, scope,
     created_at, updated_at, expires_at, deleted_at, supersedes_id
 """
+_APPROVAL_COLUMNS = """
+    id, kind, run_id, candidate_digest, report_digest, protocol_digest,
+    permission_digest, actor, expires_at, consumed_at
+"""
+_ATTEMPT_COLUMNS = """
+    id, skill_id, version_id, digest, approval_id, state
+"""
 _MEMORY_KINDS = frozenset({"fact", "lesson", "preference"})
 
 
@@ -764,6 +771,204 @@ class MemoryRepository:
             raise PersistenceError("memory is missing")
 
 
+@dataclass(frozen=True)
+class StoredApproval:
+    """One consent row. Experiment and promotion are different kinds."""
+
+    id: str
+    kind: str
+    run_id: str
+    candidate_digest: str
+    report_digest: str
+    protocol_digest: str
+    permission_digest: str
+    actor: str
+    expires_at: datetime
+    consumed_at: datetime | None
+
+
+@dataclass(frozen=True)
+class StoredAttempt:
+    """A promotion attempt. Staged does not mean the pointer moved."""
+
+    id: str
+    skill_id: str
+    version_id: str
+    digest: str
+    approval_id: str
+    state: str
+
+
+class PromotionRepository:
+    """Approval and attempt rows. Methods do not commit."""
+
+    def insert_approval(
+        self, connection: sqlite3.Connection, row: StoredApproval
+    ) -> None:
+        if row.kind not in {"experiment", "promotion"} or row.actor != "operator":
+            raise PersistenceError("approval kind is not recognized")
+        if row.consumed_at is not None:
+            raise PersistenceError("approval is already consumed")
+        connection.execute(
+            """
+            INSERT INTO approvals (
+                id, kind, run_id, candidate_digest, report_digest, protocol_digest,
+                permission_digest, actor, expires_at, consumed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+            """,
+            (
+                parse_entity_id(row.id),
+                row.kind,
+                parse_entity_id(row.run_id),
+                parse_digest(row.candidate_digest),
+                parse_digest(row.report_digest),
+                parse_digest(row.protocol_digest),
+                parse_digest(row.permission_digest),
+                row.actor,
+                _stamp(row.expires_at),
+            ),
+        )
+
+    def get_approval(
+        self, connection: sqlite3.Connection, approval_id: str
+    ) -> StoredApproval | None:
+        approval_id = parse_entity_id(approval_id)
+        row = connection.execute(
+            f"""
+            SELECT {_APPROVAL_COLUMNS}
+            FROM approvals
+            WHERE id = ?
+            """,
+            (approval_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_approval(row)
+
+    def consume(
+        self, connection: sqlite3.Connection, approval_id: str, *, now: datetime
+    ) -> None:
+        cursor = connection.execute(
+            """
+            UPDATE approvals
+            SET consumed_at = ?
+            WHERE id = ? AND kind = 'promotion' AND consumed_at IS NULL
+            """,
+            (_stamp(now), parse_entity_id(approval_id)),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("approval is already consumed")
+
+    def insert_attempt(
+        self, connection: sqlite3.Connection, row: StoredAttempt
+    ) -> None:
+        if row.state != "staged":
+            raise PersistenceError("attempt must start staged")
+        connection.execute(
+            """
+            INSERT INTO promotion_attempts (
+                id, skill_id, version_id, digest, approval_id, state
+            ) VALUES (?, ?, ?, ?, ?, 'staged')
+            """,
+            (
+                parse_entity_id(row.id),
+                parse_skill_id(row.skill_id),
+                parse_entity_id(row.version_id),
+                parse_digest(row.digest),
+                parse_entity_id(row.approval_id),
+            ),
+        )
+
+    def open_attempt(
+        self, connection: sqlite3.Connection, approval_id: str
+    ) -> StoredAttempt | None:
+        row = connection.execute(
+            f"""
+            SELECT {_ATTEMPT_COLUMNS}
+            FROM promotion_attempts
+            WHERE approval_id = ? AND state = 'staged'
+            """,
+            (parse_entity_id(approval_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_attempt(row)
+
+    def list_attempts(
+        self, connection: sqlite3.Connection, state: str
+    ) -> tuple[StoredAttempt, ...]:
+        rows = connection.execute(
+            f"""
+            SELECT {_ATTEMPT_COLUMNS}
+            FROM promotion_attempts
+            WHERE state = ?
+            ORDER BY id
+            """,
+            (state,),
+        ).fetchall()
+        return tuple(_stored_attempt(row) for row in rows)
+
+    def mark_attempt(
+        self, connection: sqlite3.Connection, attempt_id: str, state: str
+    ) -> None:
+        if state not in {"committed", "failed"}:
+            raise PersistenceError("attempt state is not recognized")
+        cursor = connection.execute(
+            """
+            UPDATE promotion_attempts
+            SET state = ?
+            WHERE id = ? AND state = 'staged'
+            """,
+            (state, parse_entity_id(attempt_id)),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("attempt is not staged")
+
+    def point(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        skill_id: str,
+        version_id: str,
+        digest: str,
+        expected_status: str,
+        previous_id: str | None,
+        previous_status: str | None,
+    ) -> None:
+        """Move the active pointer. The caller owns the transaction."""
+        if previous_id is not None and previous_status is not None:
+            cursor = connection.execute(
+                """
+                UPDATE skill_versions
+                SET status = 'inactive'
+                WHERE id = ? AND status = ?
+                """,
+                (previous_id, previous_status),
+            )
+            if cursor.rowcount != 1:
+                raise PersistenceError("previous version was not updated")
+        cursor = connection.execute(
+            """
+            UPDATE skill_versions
+            SET status = 'active'
+            WHERE id = ? AND skill_id = ? AND digest = ? AND status = ?
+            """,
+            (version_id, skill_id, digest, expected_status),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("version was not updated")
+        cursor = connection.execute(
+            """
+            UPDATE skills
+            SET active_version_id = ?
+            WHERE id = ? AND active_version_id IS ?
+            """,
+            (version_id, skill_id, previous_id),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("active pointer was not updated")
+
+
 def reconcile_tasks(
     connection: sqlite3.Connection, *, now: datetime
 ) -> tuple[StoredTask, ...]:
@@ -926,6 +1131,32 @@ def _stored_memory(row: tuple[object, ...]) -> StoredMemory:
         expires_at=None if row[8] is None else _parse_stamp(str(row[8])),
         deleted_at=None if row[9] is None else _parse_stamp(str(row[9])),
         supersedes_id=None if row[10] is None else str(row[10]),
+    )
+
+
+def _stored_approval(row: tuple[object, ...]) -> StoredApproval:
+    return StoredApproval(
+        id=str(row[0]),
+        kind=str(row[1]),
+        run_id=str(row[2]),
+        candidate_digest=str(row[3]),
+        report_digest=str(row[4]),
+        protocol_digest=str(row[5]),
+        permission_digest=str(row[6]),
+        actor=str(row[7]),
+        expires_at=_parse_stamp(str(row[8])),
+        consumed_at=None if row[9] is None else _parse_stamp(str(row[9])),
+    )
+
+
+def _stored_attempt(row: tuple[object, ...]) -> StoredAttempt:
+    return StoredAttempt(
+        id=str(row[0]),
+        skill_id=str(row[1]),
+        version_id=str(row[2]),
+        digest=str(row[3]),
+        approval_id=str(row[4]),
+        state=str(row[5]),
     )
 
 

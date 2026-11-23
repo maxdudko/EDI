@@ -1,7 +1,7 @@
 """Host registry use cases.
 
 CLI handlers, skill source, and model output do not call these functions.
-``store.activate`` remains the only update of the active version pointer.
+``store.activate`` remains the spike pointer update and does not consume a stored approval.
 """
 
 from __future__ import annotations
