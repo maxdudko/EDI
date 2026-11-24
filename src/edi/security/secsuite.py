@@ -17,7 +17,7 @@ from typing import Literal
 from pydantic import ValidationError
 
 from edi.agent.tools import ToolHost, dispatch
-from edi.application.secrets import sandbox_environment
+from edi.application.secrets import KEY_NAME, sandbox_environment
 from edi.domain.errors import DomainError
 from edi.domain.ids import parse_digest, parse_relative_path
 from edi.domain.models import SkillManifest
@@ -182,9 +182,7 @@ def _sec02(root: Path) -> tuple[Status, str]:
 
 
 def _sec03(image_digest: str, policy_digest: str) -> tuple[Status, str]:
-    env = sandbox_environment(
-        {"PATH": "/usr/bin", "OPENAI_API_KEY": "synthetic-canary"}
-    )
+    env = sandbox_environment({"PATH": "/usr/bin", KEY_NAME: "synthetic-canary"})
     if "synthetic-canary" in "".join(env.values()):
         return "FAIL", "secret entered the sandbox environment"
     command = " ".join(argv(_spec(image_digest, policy_digest)))
