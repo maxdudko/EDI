@@ -50,6 +50,7 @@ from edi.application.workspace import (
     revoke_workspace_grant,
 )
 from edi.audit.trace import EventView, TaskTrace
+from edi.cli.skills import register_skill, skill_command
 from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError
 from edi.environment.linux_workspace.adapter import WorkspaceDenied
@@ -128,6 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit.add_argument("task_id")
     _locations(audit)
+    register_skill(commands)
     return parser
 
 
@@ -155,6 +157,8 @@ def main(argv: list[str] | None = None) -> int:
         return _task(args)
     if args.command == "audit":
         return _audit(args)
+    if args.command == "skill":
+        return skill_command(args)
     parser.print_help()
     return 0
 

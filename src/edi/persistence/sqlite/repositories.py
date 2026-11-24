@@ -514,6 +514,32 @@ class AuditRepository:
             ).fetchall()
         return tuple(_audit(row) for row in rows)
 
+    def list_for_instance(
+        self, connection: sqlite3.Connection, instance_id: str
+    ) -> tuple[AuditEvent, ...]:
+        """Return audit rows that are not attached to a task."""
+        instance_id = parse_entity_id(instance_id)
+        rows = connection.execute(
+            f"""
+            SELECT {_AUDIT_COLUMNS}
+            FROM audit_events
+            WHERE edi_instance_id = ? AND task_id IS NULL
+            ORDER BY rowid
+            """,
+            (instance_id,),
+        ).fetchall()
+        return tuple(_audit(row) for row in rows)
+
+
+@dataclass(frozen=True)
+class RegisteredSkill:
+    """One skill row plus the digest of its active version, when one is set."""
+
+    skill_id: str
+    purpose: str
+    disabled: bool
+    active_digest: str | None
+
 
 @dataclass(frozen=True)
 class RegisteredVersion:
@@ -658,6 +684,21 @@ class SkillRepository:
             (skill_id,),
         ).fetchall()
         return tuple(_registered(row) for row in rows)
+
+    def list_skills(
+        self, connection: sqlite3.Connection
+    ) -> tuple[RegisteredSkill, ...]:
+        """Return every skill. The active digest is absent when the pointer is unset."""
+        rows = connection.execute(
+            """
+            SELECT skills.id, skills.purpose, skills.disabled, skill_versions.digest
+            FROM skills
+            LEFT JOIN skill_versions
+              ON skill_versions.id = skills.active_version_id
+            ORDER BY skills.id
+            """
+        ).fetchall()
+        return tuple(_listed_skill(row) for row in rows)
 
 
 @dataclass(frozen=True)
@@ -1090,6 +1131,16 @@ def _reject_secret(event: AuditEvent, secret: str | None) -> None:
     )
     if any(secret in field for field in fields):
         raise PersistenceError("audit evidence contains a secret")
+
+
+def _listed_skill(row: tuple[object, ...]) -> RegisteredSkill:
+    digest = row[3]
+    return RegisteredSkill(
+        skill_id=str(row[0]),
+        purpose=str(row[1]),
+        disabled=row[2] == 1,
+        active_digest=None if digest is None else str(digest),
+    )
 
 
 def _registered(row: tuple[object, ...]) -> RegisteredVersion:

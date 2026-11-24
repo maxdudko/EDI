@@ -1,0 +1,6 @@
+skill_id: structured-log-parser
+enabled: true
+active_digest: 1e17169ccc10d206c30c440163bffe9dc276d7b399a73b39d9f75a1ed431a13f
+network: none
+filesystem_input: read-only-staged
+filesystem_output: scratch-only
