@@ -27,8 +27,33 @@ def test_reference_invocation_binds_the_input() -> None:
     assert invocation.image_digest == IMAGE_DIGEST
     assert invocation.package_digest == package.digest
     assert invocation.input_schema_digest == package.contract.input_schema_digest
-    accepted = accept_result(package, {"events": ["line"]})
-    assert json.loads(accepted) == {"events": ["line"]}
+    accepted = accept_result(
+        package,
+        {
+            "schema_version": 1,
+            "events": [
+                {
+                    "timestamp": "2024-11-13T00:00:00.000Z",
+                    "severity": "info",
+                    "source": "app",
+                    "message": "line",
+                }
+            ],
+            "errors": [],
+        },
+    )
+    assert json.loads(accepted) == {
+        "schema_version": 1,
+        "events": [
+            {
+                "timestamp": "2024-11-13T00:00:00.000Z",
+                "severity": "info",
+                "source": "app",
+                "message": "line",
+            }
+        ],
+        "errors": [],
+    }
     assert "skill" not in sys.modules
 
 
@@ -57,7 +82,21 @@ def test_oversize_result_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("edi.skills.invoke.STRUCTURED_OUTPUT_MAX_BYTES", 8)
     package = validate_package(pack(load_members()), offline_image())
     with pytest.raises(DomainError) as caught:
-        accept_result(package, {"events": ["123456789"]})
+        accept_result(
+            package,
+            {
+                "schema_version": 1,
+                "events": [
+                    {
+                        "timestamp": "2024-11-13T00:00:00.000Z",
+                        "severity": "info",
+                        "source": "app",
+                        "message": "123456789",
+                    }
+                ],
+                "errors": [],
+            },
+        )
     assert caught.value.code is DomainErrorCode.invalid_permission
     assert "output cap" in str(caught.value)
 

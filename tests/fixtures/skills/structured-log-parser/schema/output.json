@@ -1,11 +1,37 @@
 {
   "type": "object",
   "properties": {
+    "schema_version": {"type": "integer", "enum": [1]},
     "events": {
       "type": "array",
-      "items": {"type": "string"}
+      "items": {
+        "type": "object",
+        "properties": {
+          "timestamp": {"type": "string"},
+          "severity": {
+            "type": "string",
+            "enum": ["debug", "info", "warning", "error"]
+          },
+          "source": {"type": "string"},
+          "message": {"type": "string"}
+        },
+        "required": ["timestamp", "severity", "source", "message"],
+        "additionalProperties": false
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": {"type": "integer"},
+          "reason": {"type": "string", "enum": ["malformed_record"]}
+        },
+        "required": ["line", "reason"],
+        "additionalProperties": false
+      }
     }
   },
-  "required": ["events"],
+  "required": ["schema_version", "events", "errors"],
   "additionalProperties": false
 }

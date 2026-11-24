@@ -20,7 +20,21 @@ def test_reference_package_validates() -> None:
     assert contract.lock.packages == []
     assert contract.lock.image_digest == "ab" * 32
     validate_instance(contract.input_schema, {"text": "line"})
-    validate_instance(contract.output_schema, {"events": ["line"]})
+    validate_instance(
+        contract.output_schema,
+        {
+            "schema_version": 1,
+            "events": [
+                {
+                    "timestamp": "2024-11-13T00:00:00.000Z",
+                    "severity": "info",
+                    "source": "app",
+                    "message": "line",
+                }
+            ],
+            "errors": [],
+        },
+    )
 
 
 def test_missing_input_schema_fails() -> None:

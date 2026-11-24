@@ -138,7 +138,18 @@ def test_valid_result_commits_an_envelope(tmp_path: Path) -> None:
     body = (root / "published.json").read_bytes()
     parsed = json.loads(body)
     assert parsed["schema_version"] == 1
-    assert parsed["output"] == {"events": ["line"]}
+    assert parsed["output"] == {
+        "schema_version": 1,
+        "events": [
+            {
+                "timestamp": "2024-11-13T00:00:00.000Z",
+                "severity": "info",
+                "source": "app",
+                "message": "line",
+            }
+        ],
+        "errors": [],
+    }
     assert receipt.commit_path == "published.json"
     assert receipt.commit_digest == hashlib.sha256(body).hexdigest()
     assert receipt.denial is None
@@ -191,7 +202,10 @@ def _destination(state: TrustedState, grant_id: str, relative: str) -> RunDestin
 def _write_result(scratch: Path) -> None:
     scratch.mkdir(parents=True, exist_ok=True)
     (scratch / "result.json").write_text(
-        '{"events":["line"]}',
+        (
+            '{"schema_version":1,"events":[{"timestamp":"2024-11-13T00:00:00.000Z",'
+            '"severity":"info","source":"app","message":"line"}],"errors":[]}'
+        ),
         encoding="utf-8",
     )
 
