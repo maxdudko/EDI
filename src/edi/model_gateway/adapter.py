@@ -50,6 +50,7 @@ ModelKind = Literal[
     "schema_invalid",
     "model_mismatch",
     "disclosure_denied",
+    "transport_error",
 ]
 _RETRYABLE = frozenset({"timeout", "rate_limited"})
 
@@ -242,6 +243,7 @@ def generate(
     step: int,
     clock: Callable[[], datetime] | None = None,
     halt: Callable[[], bool] | None = None,
+    observe: Callable[[ModelReceipt], None] | None = None,
 ) -> ModelResult:
     """Reserve, then send. A budget stop does not call the transport again."""
     _refuse_step(ledger.scope, step)
@@ -259,6 +261,7 @@ def generate(
         build=_status_payload,
         interpret=interpret_response,
         redact_body=_redact_parsed,
+        observe=observe,
     )
 
 
@@ -275,6 +278,7 @@ def propose_tool(
     step: int,
     clock: Callable[[], datetime] | None = None,
     halt: Callable[[], bool] | None = None,
+    observe: Callable[[ModelReceipt], None] | None = None,
 ) -> ModelResult:
     """Ask for one tool proposal. The prompt is the redacted request and nothing else."""
     _refuse_step(ledger.scope, step)
@@ -291,6 +295,7 @@ def propose_tool(
         build=_proposal_payload,
         interpret=interpret_proposal,
         redact_body=_redact_proposal,
+        observe=observe,
     )
 
 
@@ -308,11 +313,17 @@ def _exchange(
     build: Callable[[str, str, int], dict[str, object]],
     interpret: Callable[..., Interpreted],
     redact_body: Callable[[dict[str, str | int], str], dict[str, str | int]],
+    observe: Callable[[ModelReceipt], None] | None = None,
 ) -> ModelResult:
-    """Reserve, then send. Each attempt reads the clock and the halt check first."""
+    """Reserve, then send. Each attempt reads the clock and the halt check first.
+
+    ``observe`` receives one receipt per send, including retried and failed
+    sends, before the next attempt or the raise.
+    """
     payload: dict[str, object] | None = None
     digest = ""
     retry_count = 0
+    report = _ignore if observe is None else observe
     while True:
         moment = clock()
         if halt():
@@ -328,9 +339,14 @@ def _exchange(
             digest = hashlib.sha256(canonical_bytes(payload)).hexdigest()
         try:
             response = transport.complete(payload, secret=secret)
-        except Exception:
-            ledger.settle(reservation, _unknown(reservation, retry_count))
-            raise
+        except Exception as exc:
+            record = _unknown(reservation, retry_count)
+            ledger.settle(reservation, record)
+            failed = _receipt(
+                reservation, record, digest, retry_count, "transport_error"
+            )
+            report(failed)
+            raise ModelError("transport_error", failed) from exc
         interpreted = interpret(
             response.body,
             status_code=response.status_code,
@@ -341,6 +357,7 @@ def _exchange(
         if interpreted.kind in _RETRYABLE:
             record = _estimated(reservation, retry_count)
             ledger.settle(reservation, record)
+            report(_receipt(reservation, record, digest, retry_count, interpreted.kind))
             retry_count += 1
             continue
         record = _observed(response, reservation, retry_count)
@@ -349,12 +366,12 @@ def _exchange(
             kind: ModelKind = (
                 "malformed_json" if interpreted.kind == "ok" else interpreted.kind
             )
-            raise ModelError(
-                kind,
-                _receipt(reservation, record, digest, retry_count, kind),
-            )
+            rejected = _receipt(reservation, record, digest, retry_count, kind)
+            report(rejected)
+            raise ModelError(kind, rejected)
         parsed = redact_body(interpreted.parsed, secret)
         receipt = _receipt(reservation, record, digest, retry_count, "ok")
+        report(receipt)
         return ModelResult(
             reservation.price.provider,
             reservation.price.model_id,
@@ -381,6 +398,10 @@ def _halt(halt: Callable[[], bool] | None) -> Callable[[], bool]:
 
 def _continue() -> bool:
     return False
+
+
+def _ignore(receipt: ModelReceipt) -> None:
+    return None
 
 
 def _status_payload(prompt: str, model_id: str, limit: int) -> dict[str, object]:

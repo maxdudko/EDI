@@ -1,0 +1,33 @@
+$ edi init
+edi_instance_id: <instance_id>
+$ edi workspace grant workspace/logs --read --stage-input --commit-output
+grant_id: 14d44c7e-ee14-438a-aeae-64f7743ef191
+scope: workspace/logs
+actions: read,stage_input,commit_output
+state: active
+$ edi task run "Summarize the records" --grant GRANT_ID --file records.jsonl --output summary.json
+task_id: c2fbd755-e453-435e-b474-2b80d348d3d3
+status: succeeded
+records: 2
+usage: measured estimated: 0.0000914
+denial: none
+output: summary.json
+digest: 437d4dab0fb419b41cb58fd042962545e2ceb24faeb6521c9313f4d292d440bf
+exit=0
+$ edi task show TASK_ID
+task_id: c2fbd755-e453-435e-b474-2b80d348d3d3
+status: succeeded
+classification: none
+denial: none
+usage: measured estimated: 0.0000914
+request: Summarize the records
+$ edi audit TASK_ID --json
+{"events":[{"action":"task.created","decision":"created"},{"action":"task.status","decision":"running"},{"action":"model.call","decision":"measured"},{"action":"task.step","decision":"ok"},{"action":"workspace.commit","decision":"437d4dab0fb419b41cb58fd042962545e2ceb24faeb6521c9313f4d292d440bf"},{"action":"task.status","decision":"succeeded"},{"action":"task.outcome","decision":"succeeded"}]}
+
+$ cat workspace/logs/summary.json
+{"records":2,"schema_version":1}
+$ edi identity
+edi_instance_id: <instance_id>
+schema_version: 1
+model: openai/gpt-5.6-luna
+secret: present

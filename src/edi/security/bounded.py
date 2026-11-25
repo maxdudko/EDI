@@ -19,7 +19,11 @@ class ProcessResult:
 
 
 def capture(
-    argv: Sequence[str], *, seconds: float = 20, limit: int = 1024 * 1024
+    argv: Sequence[str],
+    *,
+    seconds: float = 20,
+    limit: int = 1024 * 1024,
+    stdin: bytes | None = None,
 ) -> ProcessResult:
     if seconds <= 0 or limit < 0:
         raise ValueError("invalid capture limits")
@@ -27,9 +31,15 @@ def capture(
         argv,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
         start_new_session=True,
     )
+    if stdin is not None and process.stdin is not None:
+        try:
+            process.stdin.write(stdin)
+        except BrokenPipeError:
+            pass
+        process.stdin.close()
     assert process.stdout is not None
     output = bytearray()
     reason = "completed"
@@ -67,6 +77,25 @@ def capture(
         process.wait()
         process.stdout.close()
     return ProcessResult(process.returncode, bytes(output), reason)
+
+
+def validate_result_bytes(data: bytes, *, limit: int = 10 * 1024 * 1024) -> bytes:
+    """Accept one JSON object no larger than the structured-output cap."""
+    import json
+
+    if len(data) > limit:
+        raise ValueError("result_limit")
+    try:
+        value = json.loads(data)
+    except json.JSONDecodeError as exc:
+        raise ValueError("result_schema") from exc
+    if (
+        not isinstance(value, dict)
+        or type(value.get("schema_version")) is not int
+        or value["schema_version"] != 1
+    ):
+        raise ValueError("result_schema")
+    return data
 
 
 def validate_result_archive(data: bytes, *, limit: int = 10 * 1024 * 1024) -> bytes:

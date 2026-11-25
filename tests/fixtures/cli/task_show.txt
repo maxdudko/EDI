@@ -1,5 +1,5 @@
 status: succeeded
 classification: none
 denial: none
-usage: measured estimated: 0.0000064
+usage: measured estimated: 0.0000128
 request: Summarize [redacted]

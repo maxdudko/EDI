@@ -18,6 +18,8 @@ from edi.agent.loop import (
     run_loop,
 )
 from edi.agent.tools import Observation, ToolHost
+from edi.application.lease import TaskLease
+from edi.application.memory import context_for
 from edi.application.model_gateway import failure_for, propose_for_task
 from edi.application.secrets import stored_secret
 from edi.application.state import TrustedState, set_task_status
@@ -59,7 +61,12 @@ _PROPOSAL_CEILING = TokenCeiling(2_000, 200)
 
 
 def create_task(
-    state: TrustedState, grant_id: str, request: str, *, now: datetime
+    state: TrustedState,
+    grant_id: str,
+    request: str,
+    *,
+    now: datetime,
+    task_id: str | None = None,
 ) -> Task:
     """Insert a created task for a grant that already exists."""
     stored = state.permissions.get(state.connection, grant_id)
@@ -67,7 +74,7 @@ def create_task(
         raise PersistenceError("grant instance does not match the bound instance")
     task = Task(
         schema_version=1,
-        id=str(uuid4()),
+        id=str(uuid4()) if task_id is None else task_id,
         edi_instance_id=state.identity.id,
         request=request,
         status=TaskStatus.created,
@@ -153,7 +160,13 @@ class _GatewayProposal:
                 self._state,
                 self._ledger,
                 self._grant_id,
-                _model_prompt(self._request, self._relative),
+                _model_prompt(
+                    self._request,
+                    self._relative,
+                    context_for(
+                        self._state, f"task:{self._task_id}", now=self._clock()
+                    ),
+                ),
                 self._price,
                 self._ceiling,
                 self._transport,
@@ -230,14 +243,51 @@ def run_structured_task(
     transport: ProviderTransport | None = None,
     output: str | None = None,
 ) -> StructuredRun:
-    """Run one granted file through the injected gateway."""
-    moment = _live_clock if clock is None else clock
-    task = create_task(state, grant_id, request, now=now)
+    """Run one granted file through the injected gateway.
+
+    The task lease is held from insert to outcome, so another process does not
+    recover this task as interrupted while it runs.
+    """
+    task_id = str(uuid4())
+    with TaskLease(state.state_dir, task_id):
+        return _run_structured(
+            state,
+            grant_id,
+            request,
+            relative,
+            task_id,
+            cancel=cancel,
+            now=now,
+            clock=_live_clock if clock is None else clock,
+            price=price,
+            ceiling=ceiling,
+            transport=transport,
+            output=output,
+        )
+
+
+def _run_structured(
+    state: TrustedState,
+    grant_id: str,
+    request: str,
+    relative: str,
+    task_id: str,
+    *,
+    cancel: bool,
+    now: datetime,
+    clock: Callable[[], datetime],
+    price: PriceSnapshot | None,
+    ceiling: TokenCeiling | None,
+    transport: ProviderTransport | None,
+    output: str | None,
+) -> StructuredRun:
+    moment = clock
+    task = create_task(state, grant_id, request, now=now, task_id=task_id)
     destination = _destination(state, grant_id, task, output, moment)
     if isinstance(destination, StructuredRun):
         return destination
     flag = OperatorCancel(
-        requested=cancel, observe=lambda: _row_cancelled(state, task.id)
+        requested=cancel, observe=lambda: _row_stopped(state, task.id)
     )
     source = gateway_proposal(
         state,
@@ -333,11 +383,26 @@ def run_task(
                 secret=stored_secret(state.state_dir),
             )
 
-    result = run_loop(source, host, cancel, record, started_at=started_at, clock=clock)
-    if result.status is TaskStatus.succeeded and publish is not None:
-        result = publish(result)
+    try:
+        result = run_loop(
+            source, host, cancel, record, started_at=started_at, clock=clock
+        )
+        if (
+            result.status is TaskStatus.succeeded
+            and publish is not None
+            and not _row_stopped(state, task_id)
+        ):
+            result = publish(result)
+    except BaseException:
+        _finish(state, task_id, _ESCAPED, clock())
+        raise
     _finish(state, task_id, result, clock())
     return result
+
+
+_ESCAPED = LoopResult(
+    TaskStatus.failed, 0, FailureClassification.environment_failure, False, (), None
+)
 
 
 def _finish(
@@ -349,8 +414,8 @@ def _finish(
     authorizes = result.authorizes_skill
     if result.classification is not None:
         classification = result.classification.value
-    if current is TaskStatus.cancelled:
-        status = TaskStatus.cancelled
+    if current not in (TaskStatus.created, TaskStatus.running):
+        status = current
         classification = "none"
         authorizes = False
     elif status is not TaskStatus.running:
@@ -547,14 +612,20 @@ def _failed_result(
     )
 
 
-def _model_prompt(request: str, relative: str) -> str:
-    """Name the two tools and the operator file. File bytes stay out."""
-    return (
+def _model_prompt(request: str, relative: str, context: str = "") -> str:
+    """Name the two tools and the operator file. File bytes stay out.
+
+    Context is included only when the caller passes a scope's sourced lines.
+    """
+    base = (
         f"{request}\n"
         "tool must be workspace.list or structured.summarize. "
         "workspace.list uses an empty path. "
         f"structured.summarize uses path {relative}."
     )
+    if context == "":
+        return base
+    return f"{base}\n{context}"
 
 
 def _proposal_text(tool: str, path: str, allowed: str) -> str:
@@ -570,9 +641,10 @@ def _proposal_text(tool: str, path: str, allowed: str) -> str:
     return json.dumps({"tool": tool, "arguments": arguments})
 
 
-def _row_cancelled(state: TrustedState, task_id: str) -> bool:
+def _row_stopped(state: TrustedState, task_id: str) -> bool:
+    """The operator or recovery changed the row. The loop must not keep going."""
     stored = state.tasks.get(state.connection, task_id)
-    return stored.task.status is TaskStatus.cancelled
+    return stored.task.status is not TaskStatus.running
 
 
 def _live_clock() -> datetime:

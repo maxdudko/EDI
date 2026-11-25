@@ -305,3 +305,28 @@ def _flag(value: object) -> bool:
     if not isinstance(value, bool):
         raise TypeError("critical must be a boolean")
     return value
+
+
+def frozen_gates() -> GateRecord:
+    """Return the v1 gate numbers. A revision copies this record."""
+    return _gates()
+
+
+def frozen_task_budget() -> SpendCaps:
+    """Return the v1 task budget. A revision copies this record."""
+    return _task_budget()
+
+
+def frozen_evolution_budget() -> EvolutionSpendCaps:
+    """Return the v1 evolution budget. A revision copies this record."""
+    return _evolution_budget()
+
+
+def frozen_job_limits() -> JobCaps:
+    """Return the v1 job limits. A revision copies this record."""
+    return _job_limits()
+
+
+def frozen_model(root: Path) -> ModelPin:
+    """Return the pinned price record. A revision copies this record."""
+    return _model(root)

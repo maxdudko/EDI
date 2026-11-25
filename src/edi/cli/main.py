@@ -11,6 +11,7 @@ import os
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from edi.application.config import (
@@ -50,6 +51,7 @@ from edi.application.workspace import (
     revoke_workspace_grant,
 )
 from edi.audit.trace import EventView, TaskTrace
+from edi.cli.skills import register_skill, skill_command
 from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError
 from edi.environment.linux_workspace.adapter import WorkspaceDenied
@@ -128,6 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit.add_argument("task_id")
     _locations(audit)
+    register_skill(commands)
     return parser
 
 
@@ -155,6 +158,8 @@ def main(argv: list[str] | None = None) -> int:
         return _task(args)
     if args.command == "audit":
         return _audit(args)
+    if args.command == "skill":
+        return skill_command(args)
     parser.print_help()
     return 0
 
@@ -596,10 +601,21 @@ def _show_text(payload: dict[str, object]) -> str:
 
 
 def _usage(trace: TaskTrace) -> tuple[str, str | None]:
+    """Total every send. Unknown usage on any send makes the total unknown."""
     if trace.model_calls == ():
         return "none", None
-    call = trace.model_calls[-1]
-    return call.usage_status, call.estimated_usd
+    statuses = {call.usage_status for call in trace.model_calls}
+    status = "measured"
+    for weaker in ("estimated", "unknown"):
+        if weaker in statuses:
+            status = weaker
+    total = Decimal(0)
+    for call in trace.model_calls:
+        try:
+            total += Decimal(call.estimated_usd)
+        except InvalidOperation:
+            return "unknown", None
+    return status, format(total, "f")
 
 
 def _usage_line(payload: dict[str, object]) -> str:

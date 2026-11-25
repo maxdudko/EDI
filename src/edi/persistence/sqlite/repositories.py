@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
@@ -16,6 +17,7 @@ from pydantic import ValidationError
 
 from edi.audit.redact import PayloadRefusal, refuse_payload
 from edi.domain.canonical import canonical_bytes
+from edi.domain.ids import parse_digest, parse_entity_id, parse_skill_id
 from edi.domain.models import (
     AuditEvent,
     Execution,
@@ -24,13 +26,30 @@ from edi.domain.models import (
     Task,
     TaskStatus,
 )
-from edi.domain.transitions import transition_task
+from edi.domain.transitions import SkillVersionState, transition_task
 from edi.persistence.sqlite.store import PersistenceError
 
 _OPEN = (TaskStatus.created.value, TaskStatus.running.value)
 _AUDIT_COLUMNS = (
     "id, edi_instance_id, actor, action, target, event_time, task_id, evidence"
 )
+_VERSION_COLUMNS = """
+    skill_versions.id, skill_versions.skill_id, skill_versions.digest,
+    skill_versions.status, skills.purpose, skill_versions.input_schema_digest,
+    skill_versions.output_schema_digest, skills.disabled, skill_versions.created_at
+"""
+_MEMORY_COLUMNS = """
+    id, edi_instance_id, kind, content, source, scope,
+    created_at, updated_at, expires_at, deleted_at, supersedes_id
+"""
+_APPROVAL_COLUMNS = """
+    id, kind, run_id, candidate_digest, report_digest, protocol_digest,
+    permission_digest, actor, expires_at, consumed_at
+"""
+_ATTEMPT_COLUMNS = """
+    id, skill_id, version_id, digest, approval_id, state
+"""
+_MEMORY_KINDS = frozenset({"fact", "lesson", "preference"})
 
 
 @dataclass(frozen=True)
@@ -427,6 +446,19 @@ class AuditRepository:
             ),
         )
 
+    def recorded(
+        self, connection: sqlite3.Connection, action: str, target: str
+    ) -> bool:
+        row = connection.execute(
+            """
+            SELECT 1 FROM audit_events
+            WHERE action = ? AND target = ?
+            LIMIT 1
+            """,
+            (action, target),
+        ).fetchone()
+        return row is not None
+
     def list_for_task(
         self, connection: sqlite3.Connection, task_id: str
     ) -> tuple[AuditEvent, ...]:
@@ -496,13 +528,636 @@ class AuditRepository:
             ).fetchall()
         return tuple(_audit(row) for row in rows)
 
+    def list_for_instance(
+        self, connection: sqlite3.Connection, instance_id: str
+    ) -> tuple[AuditEvent, ...]:
+        """Return audit rows that are not attached to a task."""
+        instance_id = parse_entity_id(instance_id)
+        rows = connection.execute(
+            f"""
+            SELECT {_AUDIT_COLUMNS}
+            FROM audit_events
+            WHERE edi_instance_id = ? AND task_id IS NULL
+            ORDER BY rowid
+            """,
+            (instance_id,),
+        ).fetchall()
+        return tuple(_audit(row) for row in rows)
+
+
+@dataclass(frozen=True)
+class RegisteredSkill:
+    """One skill row plus the digest of its active version, when one is set."""
+
+    skill_id: str
+    purpose: str
+    disabled: bool
+    active_digest: str | None
+
+
+@dataclass(frozen=True)
+class RegisteredVersion:
+    """One skill version row. Discovery does not treat any row as latest."""
+
+    version_id: str
+    skill_id: str
+    digest: str
+    status: str
+    purpose: str
+    input_schema_digest: str | None
+    output_schema_digest: str | None
+    disabled: bool
+    created_at: datetime | None
+
+
+class SkillRepository:
+    """Skill and version rows. Methods do not commit and do not move the active pointer."""
+
+    def insert_skill(
+        self, connection: sqlite3.Connection, skill_id: str, purpose: str
+    ) -> None:
+        skill_id = parse_skill_id(skill_id)
+        if purpose == "":
+            raise PersistenceError("skill purpose is absent")
+        row = connection.execute(
+            "SELECT purpose FROM skills WHERE id = ?",
+            (skill_id,),
+        ).fetchone()
+        if row is None:
+            connection.execute(
+                """
+                INSERT INTO skills (id, active_version_id, purpose, disabled)
+                VALUES (?, NULL, ?, 0)
+                """,
+                (skill_id, purpose),
+            )
+            return
+        if str(row[0]) != purpose:
+            raise PersistenceError("skill purpose does not match the manifest")
+
+    def insert_version(
+        self,
+        connection: sqlite3.Connection,
+        version_id: str,
+        skill_id: str,
+        digest: str,
+        status: str,
+        input_schema_digest: str,
+        output_schema_digest: str,
+        created_at: datetime,
+    ) -> None:
+        version_id = parse_entity_id(version_id)
+        skill_id = parse_skill_id(skill_id)
+        digest = parse_digest(digest)
+        input_schema_digest = parse_digest(input_schema_digest)
+        output_schema_digest = parse_digest(output_schema_digest)
+        try:
+            state = SkillVersionState(status)
+        except ValueError as exc:
+            raise PersistenceError("version status is not recognized") from exc
+        connection.execute(
+            """
+            INSERT INTO skill_versions (
+                id, skill_id, digest, status,
+                input_schema_digest, output_schema_digest, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                version_id,
+                skill_id,
+                digest,
+                state.value,
+                input_schema_digest,
+                output_schema_digest,
+                _stamp(created_at),
+            ),
+        )
+
+    def set_disabled(
+        self, connection: sqlite3.Connection, skill_id: str, disabled: bool
+    ) -> None:
+        skill_id = parse_skill_id(skill_id)
+        row = connection.execute(
+            "SELECT disabled FROM skills WHERE id = ?",
+            (skill_id,),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("skill is missing")
+        connection.execute(
+            "UPDATE skills SET disabled = ? WHERE id = ?",
+            (1 if disabled else 0, skill_id),
+        )
+
+    def discover(
+        self,
+        connection: sqlite3.Connection,
+        purpose: str,
+        input_schema_digest: str,
+        output_schema_digest: str,
+    ) -> tuple[RegisteredVersion, ...]:
+        """Return enabled active versions for one purpose and contract.
+
+        The match is the active pointer. Rows are ordered by skill id.
+        """
+        input_schema_digest = parse_digest(input_schema_digest)
+        output_schema_digest = parse_digest(output_schema_digest)
+        rows = connection.execute(
+            f"""
+            SELECT {_VERSION_COLUMNS}
+            FROM skills
+            JOIN skill_versions ON skill_versions.id = skills.active_version_id
+            WHERE skills.disabled = 0
+              AND skills.purpose = ?
+              AND skill_versions.status = ?
+              AND skill_versions.input_schema_digest = ?
+              AND skill_versions.output_schema_digest = ?
+            ORDER BY skills.id
+            """,
+            (
+                purpose,
+                SkillVersionState.active.value,
+                input_schema_digest,
+                output_schema_digest,
+            ),
+        ).fetchall()
+        return tuple(_registered(row) for row in rows)
+
+    def list_versions(
+        self, connection: sqlite3.Connection, skill_id: str
+    ) -> tuple[RegisteredVersion, ...]:
+        """Return every version of one skill, including packaged and inactive rows."""
+        skill_id = parse_skill_id(skill_id)
+        rows = connection.execute(
+            f"""
+            SELECT {_VERSION_COLUMNS}
+            FROM skill_versions
+            JOIN skills ON skills.id = skill_versions.skill_id
+            WHERE skill_versions.skill_id = ?
+            ORDER BY skill_versions.created_at, skill_versions.id
+            """,
+            (skill_id,),
+        ).fetchall()
+        return tuple(_registered(row) for row in rows)
+
+    def list_skills(
+        self, connection: sqlite3.Connection
+    ) -> tuple[RegisteredSkill, ...]:
+        """Return every skill. The active digest is absent when the pointer is unset."""
+        rows = connection.execute(
+            """
+            SELECT skills.id, skills.purpose, skills.disabled, skill_versions.digest
+            FROM skills
+            LEFT JOIN skill_versions
+              ON skill_versions.id = skills.active_version_id
+            ORDER BY skills.id
+            """
+        ).fetchall()
+        return tuple(_listed_skill(row) for row in rows)
+
+
+@dataclass(frozen=True)
+class StoredMemory:
+    """One explicit memory row. Deleted and expired rows stay stored."""
+
+    id: str
+    edi_instance_id: str
+    kind: str
+    content: str
+    source: str
+    scope: str
+    created_at: datetime
+    updated_at: datetime
+    expires_at: datetime | None
+    deleted_at: datetime | None
+    supersedes_id: str | None
+
+
+class MemoryRepository:
+    """Explicit memory rows. Methods do not commit and do not read files."""
+
+    def insert(
+        self,
+        connection: sqlite3.Connection,
+        item: StoredMemory,
+    ) -> None:
+        _memory_identity(item)
+        connection.execute(
+            """
+            INSERT INTO memory_items (
+                id, edi_instance_id, kind, content, source, scope,
+                created_at, updated_at, expires_at, deleted_at, supersedes_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                item.id,
+                item.edi_instance_id,
+                item.kind,
+                item.content,
+                item.source,
+                item.scope,
+                _stamp(item.created_at),
+                _stamp(item.updated_at),
+                _optional_stamp(item.expires_at),
+                _optional_stamp(item.deleted_at),
+                item.supersedes_id,
+            ),
+        )
+
+    def get(
+        self, connection: sqlite3.Connection, instance_id: str, memory_id: str
+    ) -> StoredMemory | None:
+        instance_id = parse_entity_id(instance_id)
+        memory_id = parse_entity_id(memory_id)
+        row = connection.execute(
+            f"""
+            SELECT {_MEMORY_COLUMNS}
+            FROM memory_items
+            WHERE id = ? AND edi_instance_id = ?
+            """,
+            (memory_id, instance_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_memory(row)
+
+    def list_live(
+        self,
+        connection: sqlite3.Connection,
+        instance_id: str,
+        scope: str,
+        *,
+        now: datetime,
+    ) -> tuple[StoredMemory, ...]:
+        """Return one exact scope. Deleted and expired rows are omitted."""
+        instance_id = parse_entity_id(instance_id)
+        rows = connection.execute(
+            f"""
+            SELECT {_MEMORY_COLUMNS}
+            FROM memory_items
+            WHERE edi_instance_id = ?
+              AND scope = ?
+              AND deleted_at IS NULL
+              AND (expires_at IS NULL OR expires_at > ?)
+            ORDER BY created_at, id
+            """,
+            (instance_id, scope, _stamp(now)),
+        ).fetchall()
+        return tuple(_stored_memory(row) for row in rows)
+
+    def mark_deleted(
+        self,
+        connection: sqlite3.Connection,
+        instance_id: str,
+        memory_id: str,
+        *,
+        now: datetime,
+    ) -> None:
+        instance_id = parse_entity_id(instance_id)
+        memory_id = parse_entity_id(memory_id)
+        cursor = connection.execute(
+            """
+            UPDATE memory_items
+            SET deleted_at = ?, updated_at = ?
+            WHERE id = ? AND edi_instance_id = ? AND deleted_at IS NULL
+            """,
+            (_stamp(now), _stamp(now), memory_id, instance_id),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("memory is missing")
+
+
+@dataclass(frozen=True)
+class StoredApproval:
+    """One consent row. Experiment and promotion are different kinds."""
+
+    id: str
+    kind: str
+    run_id: str
+    candidate_digest: str
+    report_digest: str
+    protocol_digest: str
+    permission_digest: str
+    actor: str
+    expires_at: datetime
+    consumed_at: datetime | None
+
+
+@dataclass(frozen=True)
+class StoredAttempt:
+    """A promotion attempt. Staged does not mean the pointer moved."""
+
+    id: str
+    skill_id: str
+    version_id: str
+    digest: str
+    approval_id: str
+    state: str
+
+
+class PromotionRepository:
+    """Approval and attempt rows. Methods do not commit."""
+
+    def insert_approval(
+        self, connection: sqlite3.Connection, row: StoredApproval
+    ) -> None:
+        if row.kind not in {"experiment", "promotion"} or row.actor != "operator":
+            raise PersistenceError("approval kind is not recognized")
+        if row.consumed_at is not None:
+            raise PersistenceError("approval is already consumed")
+        connection.execute(
+            """
+            INSERT INTO approvals (
+                id, kind, run_id, candidate_digest, report_digest, protocol_digest,
+                permission_digest, actor, expires_at, consumed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+            """,
+            (
+                parse_entity_id(row.id),
+                row.kind,
+                parse_entity_id(row.run_id),
+                parse_digest(row.candidate_digest),
+                parse_digest(row.report_digest),
+                parse_digest(row.protocol_digest),
+                parse_digest(row.permission_digest),
+                row.actor,
+                _stamp(row.expires_at),
+            ),
+        )
+
+    def get_approval(
+        self, connection: sqlite3.Connection, approval_id: str
+    ) -> StoredApproval | None:
+        approval_id = parse_entity_id(approval_id)
+        row = connection.execute(
+            f"""
+            SELECT {_APPROVAL_COLUMNS}
+            FROM approvals
+            WHERE id = ?
+            """,
+            (approval_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_approval(row)
+
+    def consume(
+        self, connection: sqlite3.Connection, approval_id: str, *, now: datetime
+    ) -> None:
+        cursor = connection.execute(
+            """
+            UPDATE approvals
+            SET consumed_at = ?
+            WHERE id = ? AND kind = 'promotion' AND consumed_at IS NULL
+            """,
+            (_stamp(now), parse_entity_id(approval_id)),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("approval is already consumed")
+
+    def insert_attempt(
+        self, connection: sqlite3.Connection, row: StoredAttempt
+    ) -> None:
+        if row.state != "staged":
+            raise PersistenceError("attempt must start staged")
+        connection.execute(
+            """
+            INSERT INTO promotion_attempts (
+                id, skill_id, version_id, digest, approval_id, state
+            ) VALUES (?, ?, ?, ?, ?, 'staged')
+            """,
+            (
+                parse_entity_id(row.id),
+                parse_skill_id(row.skill_id),
+                parse_entity_id(row.version_id),
+                parse_digest(row.digest),
+                parse_entity_id(row.approval_id),
+            ),
+        )
+
+    def open_attempt(
+        self, connection: sqlite3.Connection, approval_id: str
+    ) -> StoredAttempt | None:
+        row = connection.execute(
+            f"""
+            SELECT {_ATTEMPT_COLUMNS}
+            FROM promotion_attempts
+            WHERE approval_id = ? AND state = 'staged'
+            """,
+            (parse_entity_id(approval_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_attempt(row)
+
+    def list_attempts(
+        self, connection: sqlite3.Connection, state: str
+    ) -> tuple[StoredAttempt, ...]:
+        rows = connection.execute(
+            f"""
+            SELECT {_ATTEMPT_COLUMNS}
+            FROM promotion_attempts
+            WHERE state = ?
+            ORDER BY id
+            """,
+            (state,),
+        ).fetchall()
+        return tuple(_stored_attempt(row) for row in rows)
+
+    def mark_attempt(
+        self, connection: sqlite3.Connection, attempt_id: str, state: str
+    ) -> None:
+        if state not in {"committed", "failed"}:
+            raise PersistenceError("attempt state is not recognized")
+        cursor = connection.execute(
+            """
+            UPDATE promotion_attempts
+            SET state = ?
+            WHERE id = ? AND state = 'staged'
+            """,
+            (state, parse_entity_id(attempt_id)),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("attempt is not staged")
+
+    def point(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        skill_id: str,
+        version_id: str,
+        digest: str,
+        expected_status: str,
+        previous_id: str | None,
+        previous_status: str | None,
+    ) -> None:
+        """Move the active pointer. The caller owns the transaction."""
+        if previous_id is not None and previous_status is not None:
+            cursor = connection.execute(
+                """
+                UPDATE skill_versions
+                SET status = 'inactive'
+                WHERE id = ? AND status = ?
+                """,
+                (previous_id, previous_status),
+            )
+            if cursor.rowcount != 1:
+                raise PersistenceError("previous version was not updated")
+        cursor = connection.execute(
+            """
+            UPDATE skill_versions
+            SET status = 'active'
+            WHERE id = ? AND skill_id = ? AND digest = ? AND status = ?
+            """,
+            (version_id, skill_id, digest, expected_status),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("version was not updated")
+        cursor = connection.execute(
+            """
+            UPDATE skills
+            SET active_version_id = ?
+            WHERE id = ? AND active_version_id IS ?
+            """,
+            (version_id, skill_id, previous_id),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("active pointer was not updated")
+
+
+@dataclass(frozen=True)
+class StoredReport:
+    """One evaluator report envelope. The body carries the sealed verdict report."""
+
+    id: str
+    edi_instance_id: str
+    skill_id: str
+    version_id: str
+    run_id: str
+    task_id: str | None
+    candidate_digest: str
+    report_digest: str
+    protocol_digest: str
+    verdict: str
+    official: bool
+    envelope_digest: str
+    body: str
+    created_at: datetime
+
+
+_REPORT_COLUMNS = """
+    id, edi_instance_id, skill_id, version_id, run_id, task_id, candidate_digest,
+    report_digest, protocol_digest, verdict, official, envelope_digest, body,
+    created_at
+"""
+
+
+class ReportRepository:
+    """Evaluator reports and the version status they move. Methods do not commit."""
+
+    def insert(self, connection: sqlite3.Connection, row: StoredReport) -> None:
+        if row.verdict not in {"PASS", "FAIL", "INCONCLUSIVE"}:
+            raise PersistenceError("report verdict is not recognized")
+        connection.execute(
+            f"""
+            INSERT INTO evaluation_reports ({_REPORT_COLUMNS})
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(row.id),
+                parse_entity_id(row.edi_instance_id),
+                parse_skill_id(row.skill_id),
+                parse_entity_id(row.version_id),
+                parse_entity_id(row.run_id),
+                None if row.task_id is None else parse_entity_id(row.task_id),
+                parse_digest(row.candidate_digest),
+                parse_digest(row.report_digest),
+                parse_digest(row.protocol_digest),
+                row.verdict,
+                1 if row.official else 0,
+                parse_digest(row.envelope_digest),
+                row.body,
+                _stamp(row.created_at),
+            ),
+        )
+
+    def by_digest(
+        self, connection: sqlite3.Connection, report_digest: str
+    ) -> StoredReport | None:
+        row = connection.execute(
+            f"""
+            SELECT {_REPORT_COLUMNS}
+            FROM evaluation_reports
+            WHERE report_digest = ?
+            """,
+            (parse_digest(report_digest),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_report(row)
+
+    def for_version(
+        self, connection: sqlite3.Connection, version_id: str
+    ) -> tuple[StoredReport, ...]:
+        rows = connection.execute(
+            f"""
+            SELECT {_REPORT_COLUMNS}
+            FROM evaluation_reports
+            WHERE version_id = ?
+            ORDER BY rowid
+            """,
+            (parse_entity_id(version_id),),
+        ).fetchall()
+        return tuple(_stored_report(row) for row in rows)
+
+    def move_version(
+        self,
+        connection: sqlite3.Connection,
+        version_id: str,
+        *,
+        expected: SkillVersionState,
+        target: SkillVersionState,
+    ) -> None:
+        cursor = connection.execute(
+            """
+            UPDATE skill_versions
+            SET status = ?
+            WHERE id = ? AND status = ?
+            """,
+            (target.value, parse_entity_id(version_id), expected.value),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("version was not updated")
+
+
+def _stored_report(row: tuple[object, ...]) -> StoredReport:
+    return StoredReport(
+        id=str(row[0]),
+        edi_instance_id=str(row[1]),
+        skill_id=str(row[2]),
+        version_id=str(row[3]),
+        run_id=str(row[4]),
+        task_id=None if row[5] is None else str(row[5]),
+        candidate_digest=str(row[6]),
+        report_digest=str(row[7]),
+        protocol_digest=str(row[8]),
+        verdict=str(row[9]),
+        official=bool(row[10]),
+        envelope_digest=str(row[11]),
+        body=str(row[12]),
+        created_at=_parse_stamp(str(row[13])),
+    )
+
 
 def reconcile_tasks(
-    connection: sqlite3.Connection, *, now: datetime
+    connection: sqlite3.Connection,
+    *,
+    now: datetime,
+    live: Callable[[str], bool] | None = None,
 ) -> tuple[StoredTask, ...]:
     """Mark created and running tasks interrupted and record the audit event.
 
-    The caller owns the transaction. Terminal statuses are left unchanged.
+    The caller owns the transaction. Terminal statuses are left unchanged. A
+    task for which ``live`` returns True is still owned by a running process.
     """
     rows = connection.execute(
         """
@@ -518,6 +1173,8 @@ def reconcile_tasks(
     changed: list[StoredTask] = []
     for task_id, status in rows:
         previous = str(status)
+        if live is not None and live(str(task_id)):
+            continue
         stored = tasks.update_status(
             connection,
             str(task_id),
@@ -618,6 +1275,84 @@ def _reject_secret(event: AuditEvent, secret: str | None) -> None:
     )
     if any(secret in field for field in fields):
         raise PersistenceError("audit evidence contains a secret")
+
+
+def _listed_skill(row: tuple[object, ...]) -> RegisteredSkill:
+    digest = row[3]
+    return RegisteredSkill(
+        skill_id=str(row[0]),
+        purpose=str(row[1]),
+        disabled=row[2] == 1,
+        active_digest=None if digest is None else str(digest),
+    )
+
+
+def _registered(row: tuple[object, ...]) -> RegisteredVersion:
+    created = row[8]
+    return RegisteredVersion(
+        version_id=str(row[0]),
+        skill_id=str(row[1]),
+        digest=str(row[2]),
+        status=str(row[3]),
+        purpose=str(row[4]),
+        input_schema_digest=None if row[5] is None else str(row[5]),
+        output_schema_digest=None if row[6] is None else str(row[6]),
+        disabled=row[7] == 1,
+        created_at=None if created is None else _parse_stamp(str(created)),
+    )
+
+
+def _memory_identity(item: StoredMemory) -> None:
+    parse_entity_id(item.id)
+    parse_entity_id(item.edi_instance_id)
+    if item.supersedes_id is not None:
+        parse_entity_id(item.supersedes_id)
+    if item.kind not in _MEMORY_KINDS:
+        raise PersistenceError("memory kind is not recognized")
+    if item.content == "" or item.source == "" or item.scope == "":
+        raise PersistenceError("memory identity is absent")
+
+
+def _stored_memory(row: tuple[object, ...]) -> StoredMemory:
+    return StoredMemory(
+        id=str(row[0]),
+        edi_instance_id=str(row[1]),
+        kind=str(row[2]),
+        content=str(row[3]),
+        source=str(row[4]),
+        scope=str(row[5]),
+        created_at=_parse_stamp(str(row[6])),
+        updated_at=_parse_stamp(str(row[7])),
+        expires_at=None if row[8] is None else _parse_stamp(str(row[8])),
+        deleted_at=None if row[9] is None else _parse_stamp(str(row[9])),
+        supersedes_id=None if row[10] is None else str(row[10]),
+    )
+
+
+def _stored_approval(row: tuple[object, ...]) -> StoredApproval:
+    return StoredApproval(
+        id=str(row[0]),
+        kind=str(row[1]),
+        run_id=str(row[2]),
+        candidate_digest=str(row[3]),
+        report_digest=str(row[4]),
+        protocol_digest=str(row[5]),
+        permission_digest=str(row[6]),
+        actor=str(row[7]),
+        expires_at=_parse_stamp(str(row[8])),
+        consumed_at=None if row[9] is None else _parse_stamp(str(row[9])),
+    )
+
+
+def _stored_attempt(row: tuple[object, ...]) -> StoredAttempt:
+    return StoredAttempt(
+        id=str(row[0]),
+        skill_id=str(row[1]),
+        version_id=str(row[2]),
+        digest=str(row[3]),
+        approval_id=str(row[4]),
+        state=str(row[5]),
+    )
 
 
 def _stamp(value: datetime) -> str:

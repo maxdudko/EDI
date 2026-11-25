@@ -12,9 +12,14 @@ CANARY = Path("tests/fixtures/secret_scan/dummy_secret.txt")
 CANARY_EXCLUDE = r"tests/fixtures/secret_scan/dummy_secret\.txt"
 # Recorded content hashes and digests are SHA-256 values, not credentials.
 DIGEST_LINE = r'"(?:content_hash|[A-Za-z0-9_]*digest)"\s*:\s*"[0-9a-fA-F]{64}"'
+PLAIN_DIGEST_LINE = (
+    r"^(?:active_digest|digest|manual digest reused) = \"[0-9a-fA-F]{64}\"$"
+)
 # Doctor and identity print these statuses. They are not credential values.
 # The INI transformer quotes that status before the keyword check.
 SECRET_STATUS_LINE = r'^secret(?:: | = ")(?:absent|present|unreadable)"?$'
+# A workspace.commit audit decision is the committed digest.
+DECISION_DIGEST_LINE = r'"decision":"[0-9a-fA-F]{64}"'
 
 IGNORED = (
     "state.sqlite3",
@@ -70,7 +75,11 @@ def test_repository_scan_has_no_findings() -> None:
             "--exclude-lines",
             DIGEST_LINE,
             "--exclude-lines",
+            PLAIN_DIGEST_LINE,
+            "--exclude-lines",
             SECRET_STATUS_LINE,
+            "--exclude-lines",
+            DECISION_DIGEST_LINE,
         ]
     )
     results = report["results"]
@@ -105,6 +114,26 @@ def test_digest_line_exclude_does_not_hide_other_hex(tmp_path: Path) -> None:
     assert finding["line_number"] == 4
 
 
+def test_plain_digest_exclude_does_not_hide_other_hex(tmp_path: Path) -> None:
+    digest = hashlib.sha256(b"edi-plain-digest-line").hexdigest()
+    token = hashlib.sha256(b"edi-plain-token-line").hexdigest()
+    sample = tmp_path / "sample.txt"
+    sample.write_text(f"digest: {digest}\ntoken: {token}\n", encoding="utf-8")
+    report = _scan(
+        ["--all-files", "--exclude-lines", PLAIN_DIGEST_LINE, sample.name],
+        cwd=tmp_path,
+    )
+    results = report["results"]
+    assert isinstance(results, dict)
+    findings = results[sample.name]
+    assert isinstance(findings, list)
+    assert len(findings) == 1
+    finding = findings[0]
+    assert isinstance(finding, dict)
+    assert finding["type"] == "Hex High Entropy String"
+    assert finding["line_number"] == 2
+
+
 def test_secret_status_line_exclude_does_not_hide_a_value(tmp_path: Path) -> None:
     sample = tmp_path / "doctor.txt"
     sample.write_text(
@@ -126,6 +155,29 @@ def test_secret_status_line_exclude_does_not_hide_a_value(tmp_path: Path) -> Non
         assert finding["type"] == "Secret Keyword"
         lines.add(finding["line_number"])
     assert lines == {3}
+
+
+def test_decision_digest_exclude_does_not_hide_other_hex(tmp_path: Path) -> None:
+    digest = hashlib.sha256(b"edi-decision-digest").hexdigest()
+    token = hashlib.sha256(b"edi-decision-token").hexdigest()
+    sample = tmp_path / "audit.txt"
+    sample.write_text(
+        f'{{"decision":"{digest}"}}\n{{"token":"{token}"}}\n',
+        encoding="utf-8",
+    )
+    report = _scan(
+        ["--all-files", "--exclude-lines", DECISION_DIGEST_LINE, sample.name],
+        cwd=tmp_path,
+    )
+    results = report["results"]
+    assert isinstance(results, dict)
+    findings = results[sample.name]
+    assert isinstance(findings, list)
+    assert len(findings) == 1
+    finding = findings[0]
+    assert isinstance(finding, dict)
+    assert finding["type"] == "Hex High Entropy String"
+    assert finding["line_number"] == 2
 
 
 def test_private_runtime_paths_are_ignored_and_untracked() -> None:
