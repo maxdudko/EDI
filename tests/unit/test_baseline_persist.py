@@ -15,6 +15,8 @@ from edi.evaluation.revision import load_revision
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "migrations"
 NOW = datetime(2026, 11, 25, 21, tzinfo=UTC)
+# SHA-256 of the qualified local image, not a credential.
+# pragma: allowlist nextline secret
 IMAGE = "20c28eceeaba5ab4580b94b59c952ed059f2996fd4728eb222d304612b05c642"
 PURPOSE = "normalize structured logs"
 INPUT = "aa" * 32
