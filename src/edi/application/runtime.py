@@ -18,6 +18,7 @@ from edi.agent.loop import (
     run_loop,
 )
 from edi.agent.tools import Observation, ToolHost
+from edi.application.memory import context_for
 from edi.application.model_gateway import failure_for, propose_for_task
 from edi.application.secrets import stored_secret
 from edi.application.state import TrustedState, set_task_status
@@ -153,7 +154,13 @@ class _GatewayProposal:
                 self._state,
                 self._ledger,
                 self._grant_id,
-                _model_prompt(self._request, self._relative),
+                _model_prompt(
+                    self._request,
+                    self._relative,
+                    context_for(
+                        self._state, f"task:{self._task_id}", now=self._clock()
+                    ),
+                ),
                 self._price,
                 self._ceiling,
                 self._transport,

@@ -6,7 +6,7 @@ import pytest
 
 from edi.domain.errors import DomainError, DomainErrorCode
 from edi.evaluation.protocol import JOB_MEMORY_MIB, JOB_PIDS, JOB_VCPU
-from edi.security.job import argv, build_spec
+from edi.security.job import LAUNCH_SCRIPT, argv, build_spec, copy_argv
 from edi.security.qualification import Binding
 
 _IMAGE = "sha256:" + "cd" * 32
@@ -26,8 +26,12 @@ def test_candidate_and_promoted_use_the_same_argv() -> None:
     assert "--volume" not in candidate
     assert "docker.sock" not in " ".join(candidate)
     assert _IMAGE in candidate
+    assert candidate[candidate.index("-d") + 1] == "-i"
+    assert candidate[-1] == LAUNCH_SCRIPT
     joined = " ".join(candidate)
     assert "def run" not in joined
+    assert "/scratch/result.json" in LAUNCH_SCRIPT
+    assert "time.sleep(30)" in LAUNCH_SCRIPT
 
 
 def test_caps_match_the_protocol() -> None:
@@ -53,6 +57,9 @@ def test_caller_image_and_mount_are_rejected() -> None:
     command = argv(build_spec(_binding(), "promoted"))
     assert foreign not in command
     assert "/etc" not in command
+    with pytest.raises(DomainError) as name:
+        copy_argv("other-job")
+    assert name.value.code is DomainErrorCode.invalid_permission
 
 
 def _binding() -> Binding:

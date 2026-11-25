@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
-import subprocess
-import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 import pytest
@@ -28,18 +28,25 @@ from edi.evaluation.gold import GoldStore
 from edi.evaluation.harness import run_workflow
 from edi.evaluation.isolation import OFFICIAL_CORPUS_ISOLATED
 from edi.evaluation.oracle import evaluate
-from edi.evaluation.qualify import authorize_official_run, readiness_manifest
+from edi.evaluation.qualify import (
+    authorize_official_run,
+    readiness_manifest,
+    record_phase_gate,
+)
 from edi.evaluation.readiness import ReadinessStatus
-from edi.evaluation.verdict import CaseRow, VerdictReport, judge, verify
+from edi.evaluation.verdict import CaseRow, SecurityRow, VerdictReport, judge, verify
 from edi.persistence.sqlite.repositories import StoredApproval
 from edi.persistence.sqlite.store import (
     PersistenceError,
     active_version_id,
     read_bundle,
 )
+from edi.security.qualification import CONTROLS, Binding, Check, Qualification
+from edi.security.secsuite import environment_report, environment_status
 from edi.skills.bundle import ValidatedPackage, validate_package
+from edi.skills.execute import execute
+from tests.unit.sandbox_double import script_runner
 from tests.unit.skill_samples import IMAGE_DIGEST, load_members, offline_image, pack
-from tests.unit.test_verdict import _security
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "migrations"
@@ -55,13 +62,6 @@ FRESH = {
     "schema_version": 1,
     "text": "EVT|1732000000000|info|reuse-app|second-task",
 }
-_CHILD = (
-    "import json, sys\n"
-    "message = json.load(sys.stdin)\n"
-    "namespace = {}\n"
-    "exec(message['source'], namespace)\n"
-    "json.dump(namespace['run'](message['payload']), sys.stdout)\n"
-)
 
 
 def test_sealed_skill_report_keeps_the_pointer_unset(tmp_path: Path) -> None:
@@ -69,13 +69,18 @@ def test_sealed_skill_report_keeps_the_pointer_unset(tmp_path: Path) -> None:
     source = _member(read_bundle(artifact_dir(state.state_dir), digest), "skill.py")
     assert "import edi" not in source
     assert "holdout" not in source
-    report = _score(source, digest, RUN)
+    blocked = _score(package, digest, RUN, tmp_path / "blocked", qualified=False)
+    assert blocked.official is False
+    assert blocked.verdict_report.verdict != "PASS"
+    report = _score(package, digest, RUN, tmp_path / "scored", qualified=True)
     assert report.official is False
     assert report.verdict_report.verdict == "PASS"
     assert report.verdict_report.candidate_digest == digest
     verify(report.verdict_report)
     for case in development_cases(Workflow.w1):
-        assert _child(source, case.case_input) == evaluate(Workflow.w1, case.case_input)
+        assert _run(package, case.case_input, tmp_path / "dev") == evaluate(
+            Workflow.w1, case.case_input
+        )
     assert (
         active_version_id(state.connection, package.contract.manifest.skill_id) is None
     )
@@ -85,8 +90,7 @@ def test_sealed_skill_report_keeps_the_pointer_unset(tmp_path: Path) -> None:
 def test_restart_reuses_the_promoted_digest(tmp_path: Path) -> None:
     state, package, digest = _sealed(tmp_path, FIRST, load_members())
     skill_id = package.contract.manifest.skill_id
-    source = _member(read_bundle(artifact_dir(state.state_dir), digest), "skill.py")
-    scored = _score(source, digest, RUN)
+    scored = _score(package, digest, RUN, tmp_path / "scored")
     assert active_version_id(state.connection, skill_id) is None
     _awaiting(state, FIRST)
     approval = _grant(state, scored.verdict_report, package)
@@ -117,8 +121,7 @@ def test_restart_reuses_the_promoted_digest(tmp_path: Path) -> None:
     grant = grant_workspace(state, "workspace/logs", ["read"], cwd=tmp_path, now=LATER)
     task = create_task(state, grant.id, str(FRESH["text"]), now=LATER)
     assert task.id != RUN
-    sealed = _member(read_bundle(artifact_dir(state.state_dir), digest), "skill.py")
-    assert _child(sealed, FRESH) == evaluate(Workflow.w1, FRESH)
+    assert _run(package, FRESH, tmp_path / "reuse") == evaluate(Workflow.w1, FRESH)
     assert active_version_id(state.connection, skill_id) == FIRST
     note = GATE.read_text(encoding="utf-8")
     assert f"manual digest reused: {digest}" in note
@@ -144,8 +147,7 @@ def test_tamper_and_unapproved_paths_stay_inactive(tmp_path: Path) -> None:
     assert caught.value.code is DomainErrorCode.digest_mismatch
     path.write_bytes(original)
     assert active_version_id(state.connection, skill_id) is None
-    source = _member(original, "skill.py")
-    scored = _score(source, digest, RUN)
+    scored = _score(package, digest, RUN, tmp_path / "scored")
     missed = judge(
         candidate_digest=digest,
         baseline="unsupported",
@@ -155,8 +157,8 @@ def test_tamper_and_unapproved_paths_stay_inactive(tmp_path: Path) -> None:
         cases=tuple(
             CaseRow(row.case_id, "failed", row.critical, False) for row in scored.cases
         ),
-        security=_security("pass"),
-        containment_verified=True,
+        security=scored.verdict_report.security,
+        containment_verified=scored.verdict_report.containment_verified,
         contract_ok=True,
         provenance_ok=True,
         metric="correctness",
@@ -189,8 +191,12 @@ def test_tamper_and_unapproved_paths_stay_inactive(tmp_path: Path) -> None:
     second = seal_package(state.connection, store, second_package, SECOND, NOW)
     assert second != digest
     _awaiting(state, SECOND)
-    second_source = _member(read_bundle(store, second), "skill.py")
-    second_score = _score(second_source, second, "00000000-0000-4000-8000-0000000000d4")
+    second_score = _score(
+        second_package,
+        second,
+        "00000000-0000-4000-8000-0000000000d4",
+        tmp_path / "second",
+    )
     second_approval = _grant(state, second_score.verdict_report, second_package)
     _promote(state, skill_id, SECOND, second_approval.id, second_score.verdict_report)
     restored = rollback(
@@ -218,6 +224,9 @@ def test_tamper_and_unapproved_paths_stay_inactive(tmp_path: Path) -> None:
         "readiness: NOT_READY\n"
         "official evaluation: refused\n"
     )
+    vault_note = record_phase_gate(tmp_path / "evaluator", ROOT, digest)
+    assert vault_note == note
+    assert GATE.read_text(encoding="utf-8") == note
     assert OFFICIAL_CORPUS_ISOLATED is False
     readiness = readiness_manifest()
     assert readiness.status is ReadinessStatus.not_ready
@@ -235,26 +244,50 @@ class _Scored:
         self.verdict_report = verdict_report
 
 
-def _score(source: str, digest: str, run_id: str) -> _Scored:
+def _score(
+    package: ValidatedPackage,
+    digest: str,
+    run_id: str,
+    work: Path,
+    *,
+    qualified: bool = True,
+) -> _Scored:
     store = GoldStore(ROOT)
+    report, binding, traces = _qualification(package.image_digest)
+    suite_root = work / "suite"
+    suite_root.mkdir(parents=True)
+    suite = environment_report(
+        suite_root,
+        image_digest=package.image_digest,
+        policy_digest=binding.policy_digest,
+        qualification=report if qualified else None,
+        traces=traces if qualified else None,
+        expected=binding if qualified else None,
+    )
+    rows = tuple(
+        SecurityRow(row.sec_id, _security_status(row.status)) for row in suite.rows
+    )
     harness = run_workflow(
-        store, Workflow.w1, lambda staged: _child(source, dict(staged))
+        store,
+        Workflow.w1,
+        lambda staged: _run(package, dict(staged), work / "cases"),
     )
     critical = {case.case_id: case.critical for case in store.cases(Workflow.w1)}
     cases = tuple(
         CaseRow(item.case_id, item.status, critical[item.case_id], False)
         for item in harness.results
     )
-    assert all(item.status == "passed" for item in cases)
+    if qualified:
+        assert all(item.status == "passed" for item in cases)
     verdict_report = judge(
         candidate_digest=digest,
         baseline="unsupported",
         protocol_digest=PROTOCOL,
-        image_digest=IMAGE,
+        image_digest=package.image_digest,
         run_id=run_id,
         cases=cases,
-        security=_security("pass"),
-        containment_verified=True,
+        security=rows,
+        containment_verified=environment_status(suite) == "READY",
         contract_ok=True,
         provenance_ok=True,
         metric="correctness",
@@ -263,19 +296,59 @@ def _score(source: str, digest: str, run_id: str) -> _Scored:
     return _Scored(harness.official, cases, verdict_report)
 
 
-def _child(source: str, payload: Mapping[str, object]) -> dict[str, object]:
-    completed = subprocess.run(
-        [sys.executable, "-I", "-c", _CHILD],
-        input=json.dumps({"source": source, "payload": payload}),
-        text=True,
-        capture_output=True,
-        check=False,
+def _security_status(status: str) -> Literal["pass", "fail", "unverified"]:
+    if status == "PASS":
+        return "pass"
+    if status == "FAIL":
+        return "fail"
+    return "unverified"
+
+
+def _run(
+    package: ValidatedPackage, payload: Mapping[str, object], work: Path
+) -> dict[str, object]:
+    report, binding, traces = _qualification(package.image_digest)
+    receipt = execute(
+        package,
+        binding,
+        report,
+        traces,
+        work / "scratch",
+        role="candidate",
+        payload=dict(payload),
+        runner=script_runner(work),
     )
-    if completed.returncode != 0:
-        raise AssertionError(completed.stderr)
-    parsed = json.loads(completed.stdout)
+    assert receipt.result is not None
+    parsed = json.loads(receipt.result)
     assert isinstance(parsed, dict)
     return parsed
+
+
+def _qualification(
+    image_hex: str,
+) -> tuple[Qualification, Binding, dict[str, bytes]]:
+    binding = Binding(
+        host_digest="11" * 32,
+        image_digest="sha256:" + image_hex,
+        policy_digest=IMAGE,
+        boundary_digest="12" * 32,
+    )
+    traces = {name + ".json": b'{"synthetic":true}' for name in CONTROLS}
+    checks = {
+        name: Check(
+            status="PASS",
+            reason="synthetic",
+            trace=name + ".json",
+            trace_digest=hashlib.sha256(traces[name + ".json"]).hexdigest(),
+        )
+        for name in CONTROLS
+    }
+    report = Qualification(
+        created_at=NOW,
+        binding=binding,
+        checks=checks,
+    )
+    return report, binding, traces
 
 
 def _sealed(

@@ -19,7 +19,11 @@ class ProcessResult:
 
 
 def capture(
-    argv: Sequence[str], *, seconds: float = 20, limit: int = 1024 * 1024
+    argv: Sequence[str],
+    *,
+    seconds: float = 20,
+    limit: int = 1024 * 1024,
+    stdin: bytes | None = None,
 ) -> ProcessResult:
     if seconds <= 0 or limit < 0:
         raise ValueError("invalid capture limits")
@@ -27,9 +31,15 @@ def capture(
         argv,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
         start_new_session=True,
     )
+    if stdin is not None and process.stdin is not None:
+        try:
+            process.stdin.write(stdin)
+        except BrokenPipeError:
+            pass
+        process.stdin.close()
     assert process.stdout is not None
     output = bytearray()
     reason = "completed"

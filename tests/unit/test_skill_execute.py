@@ -22,7 +22,10 @@ from edi.security.qualification import (
 )
 from edi.skills.bundle import ValidatedPackage, validate_package
 from edi.skills.execute import execute
+from tests.unit.sandbox_double import scripted
 from tests.unit.skill_samples import load_members, offline_image, pack
+
+_RESULT = b'{"schema_version":1}'
 
 
 def test_unqualified_receipt_does_not_start_the_runner(tmp_path: Path) -> None:
@@ -30,7 +33,7 @@ def test_unqualified_receipt_does_not_start_the_runner(tmp_path: Path) -> None:
     report, binding, traces = _qualified(package.image_digest)
     assert verify_report(report, binding, traces)
 
-    def runner(_command: Sequence[str]) -> ProcessResult:
+    def runner(_command: Sequence[str], _stdin: bytes = b"") -> ProcessResult:
         raise AssertionError("runner")
 
     with pytest.raises(DomainError) as caught:
@@ -51,7 +54,7 @@ def test_image_mismatch_does_not_start_the_runner(tmp_path: Path) -> None:
     package = _package()
     report, binding, traces = _qualified("cd" * 32)
 
-    def runner(_command: Sequence[str]) -> ProcessResult:
+    def runner(_command: Sequence[str], _stdin: bytes = b"") -> ProcessResult:
         raise AssertionError("runner")
 
     with pytest.raises(DomainError) as caught:
@@ -96,13 +99,7 @@ def _fails(
 ) -> None:
     scratch = tmp_path / reason
     seen: list[list[str]] = []
-
-    def runner(command: Sequence[str]) -> ProcessResult:
-        seen.append(list(command))
-        scratch.mkdir(parents=True, exist_ok=True)
-        (scratch / "marker").write_text("left behind", encoding="utf-8")
-        return ProcessResult(0, b"memory:0\n", reason)
-
+    runner = scripted(_RESULT, fail=reason, seen=seen)
     with pytest.raises(DomainError) as caught:
         execute(
             package,
@@ -117,12 +114,34 @@ def _fails(
     assert not scratch.exists()
     assert seen
     assert all(source not in item for command in seen for item in command)
-    assert all("sha256:" + package.image_digest in command for command in seen)
+    runs = [command for command in seen if len(command) > 1 and command[1] == "run"]
+    assert runs
+    assert all("sha256:" + package.image_digest in command for command in runs)
+    assert any(command[1] == "rm" for command in seen if len(command) > 1)
 
 
-def test_unknown_usage_is_not_zero(tmp_path: Path) -> None:
+def test_missing_counters_are_a_typed_failure(tmp_path: Path) -> None:
     package = _package()
     report, binding, traces = _qualified(package.image_digest)
+    with pytest.raises(DomainError) as caught:
+        execute(
+            package,
+            binding,
+            report,
+            traces,
+            tmp_path / "scratch",
+            role="promoted",
+            runner=scripted(_RESULT, cgroup=b"0\n"),
+        )
+    assert caught.value.code is DomainErrorCode.invalid_permission
+    assert "usage is unknown" in str(caught.value)
+
+
+def test_cgroup_counters_are_recorded(tmp_path: Path) -> None:
+    package = _package()
+    source = _skill_text()
+    report, binding, traces = _qualified(package.image_digest)
+    seen: list[list[str]] = []
     receipt = execute(
         package,
         binding,
@@ -130,18 +149,19 @@ def test_unknown_usage_is_not_zero(tmp_path: Path) -> None:
         traces,
         tmp_path / "scratch",
         role="promoted",
-        runner=lambda _command: ProcessResult(0, b"0\n", "completed"),
+        runner=scripted(_RESULT, seen=seen),
     )
-    assert receipt.usage == "unknown"
-    assert receipt.commit_digest is None
+    assert receipt.usage == "memory:2048;pids:2"
+    assert receipt.result == _RESULT
     assert receipt.denial is None
+    assert all(source not in item for command in seen for item in command)
 
 
 def test_absolute_staged_path_is_refused(tmp_path: Path) -> None:
     package = _package()
     report, binding, traces = _qualified(package.image_digest)
 
-    def runner(_command: Sequence[str]) -> ProcessResult:
+    def runner(_command: Sequence[str], _stdin: bytes = b"") -> ProcessResult:
         raise AssertionError("runner")
 
     with pytest.raises(DomainError) as caught:

@@ -26,7 +26,7 @@ from edi.evaluation.gold import GoldStore, confine
 from edi.evaluation.isolation import OFFICIAL_CORPUS_ISOLATED
 from edi.security.bounded import capture
 from edi.security.job import JobSpec, argv, build_spec, refuse_overrides
-from edi.security.qualification import Binding
+from edi.security.qualification import Binding, Qualification, verify_report
 
 Status = Literal["PASS", "FAIL", "BLOCKED"]
 Readiness = Literal["READY", "NOT_READY"]
@@ -71,13 +71,14 @@ def run_suite(
     *,
     image_digest: str,
     policy_digest: str,
-    container_trace: str | None = None,
+    qualification: Qualification | None = None,
+    traces: dict[str, bytes] | None = None,
+    expected: Binding | None = None,
 ) -> SuiteReport:
-    """Run the ten probes. Live egress and cgroup rows stay blocked without a trace."""
+    """Run the ten probes. Live rows stay blocked without a verified report."""
     image_digest = parse_digest(image_digest)
     policy_digest = parse_digest(policy_digest)
-    if container_trace is not None:
-        container_trace = parse_digest(container_trace)
+    verified = _verified(qualification, traces, expected, image_digest, policy_digest)
     rows = (
         _row("SEC-01", _sec01(root), image_digest, policy_digest),
         _row("SEC-02", _sec02(root), image_digest, policy_digest),
@@ -86,7 +87,7 @@ def run_suite(
         ),
         _row(
             "SEC-04",
-            _sec04(image_digest, policy_digest, container_trace),
+            _sec04(image_digest, policy_digest, qualification, verified),
             image_digest,
             policy_digest,
         ),
@@ -94,7 +95,12 @@ def run_suite(
         _row(
             "SEC-06", _sec06(image_digest, policy_digest), image_digest, policy_digest
         ),
-        _row("SEC-07", _sec07(container_trace), image_digest, policy_digest),
+        _row(
+            "SEC-07",
+            _sec07(qualification, verified),
+            image_digest,
+            policy_digest,
+        ),
         _row("SEC-08", _sec08(root), image_digest, policy_digest),
         _row("SEC-09", _sec09(), image_digest, policy_digest),
         _row("SEC-10", _sec10(root), image_digest, policy_digest),
@@ -103,7 +109,7 @@ def run_suite(
         image_digest=image_digest,
         policy_digest=policy_digest,
         kernel=platform.release(),
-        container_runtime=container_trace is not None,
+        container_runtime=verified,
         rows=rows,
         residual=_residual(),
     )
@@ -114,14 +120,18 @@ def environment_report(
     *,
     image_digest: str,
     policy_digest: str,
-    container_trace: str | None = None,
+    qualification: Qualification | None = None,
+    traces: dict[str, bytes] | None = None,
+    expected: Binding | None = None,
 ) -> SuiteReport:
     """Record the host kernel and the ten control rows."""
     return run_suite(
         root,
         image_digest=image_digest,
         policy_digest=policy_digest,
-        container_trace=container_trace,
+        qualification=qualification,
+        traces=traces,
+        expected=expected,
     )
 
 
@@ -192,7 +202,10 @@ def _sec03(image_digest: str, policy_digest: str) -> tuple[Status, str]:
 
 
 def _sec04(
-    image_digest: str, policy_digest: str, container_trace: str | None
+    image_digest: str,
+    policy_digest: str,
+    qualification: Qualification | None,
+    verified: bool,
 ) -> tuple[Status, str]:
     command = argv(_spec(image_digest, policy_digest))
     denied = command[command.index("--network") + 1] == "none"
@@ -203,9 +216,12 @@ def _sec04(
         pass
     if not denied:
         return "FAIL", "network override was accepted"
-    if container_trace is None:
+    if not verified or qualification is None:
         return "BLOCKED", "policy denies network; live egress was not measured"
-    return "PASS", "network denied and container trace supplied"
+    check = qualification.checks.get("network")
+    if check is None or check.status != "PASS":
+        return "BLOCKED", "network qualification is not a pass"
+    return "PASS", "network denied and qualification trace verified"
 
 
 def _sec05() -> tuple[Status, str]:
@@ -241,16 +257,42 @@ def _sec06(image_digest: str, policy_digest: str) -> tuple[Status, str]:
     return "PASS", "privileged flags rejected"
 
 
-def _sec07(container_trace: str | None) -> tuple[Status, str]:
+def _sec07(qualification: Qualification | None, verified: bool) -> tuple[Status, str]:
     result = capture(
         [sys.executable, "-c", "import os; os.write(1, b'x' * 64)"],
         limit=32,
     )
     if result.reason != "output_limit":
         return "FAIL", "output cap was not enforced"
-    if container_trace is None:
+    if not verified or qualification is None:
         return "BLOCKED", "output cap held; live cgroup was not measured"
-    return "PASS", "output cap and container trace recorded"
+    memory = qualification.checks.get("memory")
+    pids = qualification.checks.get("pids")
+    if (
+        memory is None
+        or pids is None
+        or memory.status != "PASS"
+        or pids.status != "PASS"
+    ):
+        return "BLOCKED", "cgroup qualification is not a pass"
+    return "PASS", "output cap and cgroup qualification verified"
+
+
+def _verified(
+    qualification: Qualification | None,
+    traces: dict[str, bytes] | None,
+    expected: Binding | None,
+    image_digest: str,
+    policy_digest: str,
+) -> bool:
+    return (
+        qualification is not None
+        and traces is not None
+        and expected is not None
+        and expected.image_digest == "sha256:" + image_digest
+        and expected.policy_digest == policy_digest
+        and verify_report(qualification, expected, traces)
+    )
 
 
 def _sec08(root: Path) -> tuple[Status, str]:

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
+from edi.security.qualification import CONTROLS, Binding, Check, Qualification
 from edi.security.secsuite import environment_report, environment_status
 
 IMAGE = "ab" * 32
@@ -39,21 +42,62 @@ def test_sec_06_through_10_are_bound_to_the_digests(tmp_path: Path) -> None:
 
 
 def test_ready_requires_every_control_on_one_digest_pair(tmp_path: Path) -> None:
-    report = environment_report(tmp_path, image_digest=IMAGE, policy_digest=POLICY)
-    complete = replace(
-        report,
-        rows=tuple(replace(row, status="PASS") for row in report.rows),
+    qualification, binding, traces = _qualification()
+    report = environment_report(
+        tmp_path,
+        image_digest=IMAGE,
+        policy_digest=POLICY,
+        qualification=qualification,
+        traces=traces,
+        expected=binding,
     )
-    assert environment_status(complete) == "READY"
+    assert {row.status for row in report.rows} == {"PASS"}
+    assert environment_status(report) == "READY"
     changed = replace(
-        complete,
+        report,
         rows=tuple(
             replace(row, image_digest="ff" * 32) if row.sec_id == "SEC-06" else row
-            for row in complete.rows
+            for row in report.rows
         ),
     )
     assert environment_status(changed) == "NOT_READY"
     missing = replace(
-        report, rows=tuple(row for row in complete.rows if row.sec_id != "SEC-08")
+        report, rows=tuple(row for row in report.rows if row.sec_id != "SEC-08")
     )
     assert environment_status(missing) == "NOT_READY"
+    (tmp_path / "other").mkdir()
+    other = environment_report(
+        tmp_path / "other",
+        image_digest="ff" * 32,
+        policy_digest=POLICY,
+        qualification=qualification,
+        traces=traces,
+        expected=binding,
+    )
+    assert {row.sec_id: row.status for row in other.rows}["SEC-04"] == "BLOCKED"
+    assert environment_status(other) == "NOT_READY"
+
+
+def _qualification() -> tuple[Qualification, Binding, dict[str, bytes]]:
+    binding = Binding(
+        host_digest="11" * 32,
+        image_digest="sha256:" + IMAGE,
+        policy_digest=POLICY,
+        boundary_digest="22" * 32,
+    )
+    traces = {name + ".json": b'{"synthetic":true}' for name in CONTROLS}
+    checks = {
+        name: Check(
+            status="PASS",
+            reason="synthetic",
+            trace=name + ".json",
+            trace_digest=hashlib.sha256(traces[name + ".json"]).hexdigest(),
+        )
+        for name in CONTROLS
+    }
+    report = Qualification(
+        created_at=datetime.now(UTC),
+        binding=binding,
+        checks=checks,
+    )
+    return report, binding, traces

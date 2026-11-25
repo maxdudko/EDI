@@ -6,11 +6,17 @@ This module does not start an official candidate evaluation on its own.
 
 from __future__ import annotations
 
+import json
+import shutil
 import sys
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal
+from pathlib import Path
 
+from pydantic import ValidationError
+
+from edi.domain.canonical import seal
 from edi.domain.errors import DomainError, DomainErrorCode
 from edi.domain.ids import parse_digest
 from edi.evaluation.contracts import Workflow
@@ -27,6 +33,11 @@ from edi.evaluation.readiness import (
     ReadinessStatus,
     assess,
 )
+from edi.evaluation.revision import (
+    inside_repository,
+    load_revision,
+    revision_digest,
+)
 from edi.evaluation.verdict import CaseRow, SecurityRow, judge
 from edi.model_gateway.budget import (
     TASK_CAPS,
@@ -39,7 +50,8 @@ from edi.model_gateway.budget import (
     UsageStatus,
 )
 from edi.security.bounded import capture
-from edi.security.secsuite import SuiteReport, environment_status
+from edi.security.qualification import Binding, Qualification, digest, verify_report
+from edi.security.secsuite import SuiteReport, environment_report, environment_status
 
 _METERING = "METERING_UNKNOWN"
 _BUDGET = "BUDGET_EXCEEDED"
@@ -235,6 +247,141 @@ def authorize_official_run(result: Readiness) -> None:
             DomainErrorCode.invalid_permission,
             "official evaluation is not ready",
         )
+
+
+def assess_vault(vault: Path, repo: Path) -> Readiness:
+    """Return READY only when the vault holds every host receipt."""
+    try:
+        evidence = _vault_evidence(vault, repo)
+    except (DomainError, OSError, ValidationError, json.JSONDecodeError, ValueError):
+        return Readiness(ReadinessStatus.not_ready, ("vault receipt missing",))
+    return assess(evidence)
+
+
+def record_phase_gate(vault: Path, repo: Path, manual_digest: str) -> str:
+    """Write the phase note in the vault. The repository gate file stays put."""
+    if inside_repository(vault, repo):
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "phase gate stays outside the repository",
+        )
+    parse_digest(manual_digest)
+    result = assess_vault(vault, repo)
+    allowed = result.status is ReadinessStatus.ready
+    text = (
+        f"manual digest reused: {manual_digest}\n"
+        "harness official: false\n"
+        f"readiness: {result.status.value}\n"
+        f"official evaluation: {'allowed' if allowed else 'refused'}\n"
+    )
+    vault.mkdir(parents=True, exist_ok=True)
+    (vault / "phase2-gate.txt").write_text(text, encoding="utf-8")
+    return text
+
+
+def _vault_evidence(vault: Path, repo: Path) -> dict[str, object]:
+    qualification, binding, traces = _qualification(vault / "qualification")
+    if not verify_report(qualification, binding, traces) or binding is None:
+        raise DomainError(
+            DomainErrorCode.invalid_permission, "qualification is not verified"
+        )
+    image = binding.image_digest.removeprefix("sha256:")
+    probe = vault / "probe"
+    if probe.exists():
+        shutil.rmtree(probe)
+    probe.mkdir()
+    security = environment_report(
+        probe,
+        image_digest=image,
+        policy_digest=binding.policy_digest,
+        qualification=qualification,
+        traces=traces,
+        expected=binding,
+    )
+    if environment_status(security) != "READY":
+        raise DomainError(
+            DomainErrorCode.invalid_permission, "security suite is not ready"
+        )
+    created = _object(_read_json(vault / "revision.json"), "revision")
+    created_at = created.get("created_at")
+    if not isinstance(created_at, str):
+        raise DomainError(DomainErrorCode.invalid_permission, "revision time is absent")
+    record = load_revision(
+        vault / "corpus",
+        repo,
+        image_digest=image,
+        policy_digest=binding.policy_digest,
+        created_at=created_at,
+    )
+    pinned = revision_digest(record)
+    smoke = _object(_read_json(vault / "provider-smoke.json"), "provider smoke")
+    if smoke.get("status") != "structured_ok":
+        raise DomainError(
+            DomainErrorCode.invalid_permission, "provider smoke is not a pass"
+        )
+    baseline = _object(_read_json(vault / "baseline.json"), "baseline")
+    baseline_value = baseline.get("baseline")
+    if not isinstance(baseline_value, str):
+        raise DomainError(DomainErrorCode.invalid_permission, "baseline is absent")
+    quotas = _object(_read_json(vault / "quotas.json"), "quotas")
+    if quotas.get("reason") != "BUDGET_EXCEEDED":
+        raise DomainError(DomainErrorCode.invalid_permission, "quota receipt is absent")
+    negative = _object(_read_json(vault / "negative.json"), "negative")
+    if negative.get("promotion") != "refused":
+        raise DomainError(
+            DomainErrorCode.invalid_permission, "negative receipt is absent"
+        )
+    return manifest_evidence(
+        security=security,
+        protocol_digest=pinned,
+        provider_digest=seal(smoke)[1],
+        baseline=baseline_value,
+        approval_digest=_digest_field(vault / "approval.json"),
+        promotion_digest=seal(negative)[1],
+        reuse_digest=_digest_field(vault / "rollback.json"),
+        sandbox_digest=digest(qualification.model_dump(mode="json")),
+        quotas_digest=seal(quotas)[1],
+        corpus_isolated=True,
+        corpus_digest=pinned,
+        fixtures_ok=True,
+    )
+
+
+def _qualification(
+    root: Path,
+) -> tuple[Qualification, Binding, dict[str, bytes]]:
+    report = Qualification.model_validate_json(
+        (root / "report.json").read_text(encoding="utf-8")
+    )
+    binding = Binding.model_validate_json(
+        (root / "binding.json").read_text(encoding="utf-8")
+    )
+    traces: dict[str, bytes] = {}
+    for check in report.checks.values():
+        traces[check.trace] = (root / check.trace).read_bytes()
+    return report, binding, traces
+
+
+def _digest_field(path: Path) -> str:
+    payload = _object(_read_json(path), path.name)
+    value = payload.get("digest")
+    if not isinstance(value, str):
+        raise DomainError(
+            DomainErrorCode.invalid_permission, "receipt digest is absent"
+        )
+    return parse_digest(value)
+
+
+def _read_json(path: Path) -> object:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _object(value: object, label: str) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise DomainError(
+            DomainErrorCode.invalid_permission, f"{label} is not an object"
+        )
+    return value
 
 
 def _missing_price(ceiling: TokenCeiling) -> StopTrace:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -14,7 +13,6 @@ from edi.application.workspace import create_workspace_grant, revoke_workspace_g
 from edi.domain.models import PermissionGrant
 from edi.environment.linux_workspace.adapter import BoundWorkspace
 from edi.persistence.sqlite.repositories import WorkspaceBindingRepository
-from edi.security.bounded import ProcessResult
 from edi.security.qualification import (
     CONTROLS,
     Binding,
@@ -23,7 +21,13 @@ from edi.security.qualification import (
 )
 from edi.skills.bundle import ValidatedPackage, validate_package
 from edi.skills.execute import RunDestination, execute
+from tests.unit.sandbox_double import scripted
 from tests.unit.skill_samples import load_members, offline_image, pack
+
+_RESULT = (
+    b'{"schema_version":1,"events":[{"timestamp":"2024-11-13T00:00:00.000Z",'
+    b'"severity":"info","source":"app","message":"line"}],"errors":[]}'
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "migrations"
@@ -37,11 +41,6 @@ def test_malicious_destination_does_not_overwrite(tmp_path: Path) -> None:
     canary = tmp_path / "workspace" / "secret"
     canary.write_text("original-bytes", encoding="utf-8")
     scratch = tmp_path / "scratch"
-
-    def runner(_command: Sequence[str]) -> ProcessResult:
-        _write_result(scratch)
-        return ProcessResult(0, b"", "completed")
-
     receipt = execute(
         package,
         binding,
@@ -50,7 +49,7 @@ def test_malicious_destination_does_not_overwrite(tmp_path: Path) -> None:
         scratch,
         role="candidate",
         destination=_destination(state, grant.id, "../secret"),
-        runner=runner,
+        runner=scripted(_RESULT),
     )
     assert receipt.denial is not None
     assert receipt.commit_digest is None
@@ -65,12 +64,6 @@ def test_revocation_before_commit_leaves_the_workspace(tmp_path: Path) -> None:
     kept = root / "kept.txt"
     kept.write_text("original-bytes", encoding="utf-8")
     scratch = tmp_path / "scratch"
-
-    def runner(_command: Sequence[str]) -> ProcessResult:
-        _write_result(scratch)
-        revoke_workspace_grant(state, grant.id, now=NOW)
-        return ProcessResult(0, b"", "completed")
-
     receipt = execute(
         package,
         binding,
@@ -79,7 +72,9 @@ def test_revocation_before_commit_leaves_the_workspace(tmp_path: Path) -> None:
         scratch,
         role="promoted",
         destination=_destination(state, grant.id, "published.json"),
-        runner=runner,
+        runner=scripted(
+            _RESULT, on_run=lambda: revoke_workspace_grant(state, grant.id, now=NOW)
+        ),
     )
     assert receipt.denial == "revoked"
     assert receipt.commit_digest is None
@@ -93,12 +88,6 @@ def test_scratch_without_result_json_is_not_copied(tmp_path: Path) -> None:
     kept = root / "kept.txt"
     kept.write_text("original-bytes", encoding="utf-8")
     scratch = tmp_path / "scratch"
-
-    def runner(_command: Sequence[str]) -> ProcessResult:
-        scratch.mkdir(parents=True, exist_ok=True)
-        (scratch / "notes.txt").write_text("not a result", encoding="utf-8")
-        return ProcessResult(0, b"", "completed")
-
     receipt = execute(
         package,
         binding,
@@ -107,7 +96,7 @@ def test_scratch_without_result_json_is_not_copied(tmp_path: Path) -> None:
         scratch,
         role="candidate",
         destination=_destination(state, grant.id, "published.json"),
-        runner=runner,
+        runner=scripted(None),
     )
     assert receipt.denial == "result is absent"
     assert receipt.commit_digest is None
@@ -120,11 +109,6 @@ def test_scratch_without_result_json_is_not_copied(tmp_path: Path) -> None:
 def test_valid_result_commits_an_envelope(tmp_path: Path) -> None:
     state, root, grant, package, report, binding, traces = _ready(tmp_path)
     scratch = tmp_path / "scratch"
-
-    def runner(_command: Sequence[str]) -> ProcessResult:
-        _write_result(scratch)
-        return ProcessResult(0, b"", "completed")
-
     receipt = execute(
         package,
         binding,
@@ -133,7 +117,7 @@ def test_valid_result_commits_an_envelope(tmp_path: Path) -> None:
         scratch,
         role="promoted",
         destination=_destination(state, grant.id, "published.json"),
-        runner=runner,
+        runner=scripted(_RESULT),
     )
     body = (root / "published.json").read_bytes()
     parsed = json.loads(body)
@@ -196,17 +180,6 @@ def _destination(state: TrustedState, grant_id: str, relative: str) -> RunDestin
         grant_id=grant_id,
         relative_path=relative,
         now=NOW,
-    )
-
-
-def _write_result(scratch: Path) -> None:
-    scratch.mkdir(parents=True, exist_ok=True)
-    (scratch / "result.json").write_text(
-        (
-            '{"schema_version":1,"events":[{"timestamp":"2024-11-13T00:00:00.000Z",'
-            '"severity":"info","source":"app","message":"line"}],"errors":[]}'
-        ),
-        encoding="utf-8",
     )
 
 

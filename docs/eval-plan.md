@@ -355,3 +355,7 @@ The release demonstration MUST show all items below. They connect the evaluation
 | Cost/pricing snapshot for selected provider | Before each run | Estimate conservatively; unknown usage stops the run |
 
 **Delivery plan:** [`plan.md`](plan.md) turns this protocol into implementation milestones. Sandbox qualification and independent oracle construction precede Evolution Engine completion. Plan Phase 0 is that engineering work; it is not a second Gate 0.
+
+### 12.2 W1 inventory revision
+
+The fixtures under `tests/evaluation_protocol` were visible to development tools. They remain the disclosed v1 design inventory and cannot become the official holdout. Official evaluation of the first contract, W1, uses protocol revision `v2`: the same rules and numbers in §§4–7, a new 12-case development set and 24-case holdout stored outside this repository, and the pinned sandbox image digest. `v2` does not change a gate, a critical-case count, or a budget. The in-repository corpus stays unofficial. A host manifest is `READY` only from the evaluator-vault receipts for that external corpus, image, provider smoke, baseline, approval, and rollback.
