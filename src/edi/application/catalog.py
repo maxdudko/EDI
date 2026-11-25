@@ -1,6 +1,6 @@
 """Operator views of the skill registry, reports, and rollback.
 
-The CLI calls these functions. They do not call ``activate_version``.
+The CLI calls these functions. Promotion is the only path that moves the pointer.
 A report inspection does not move the active pointer.
 """
 
@@ -11,37 +11,33 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 from pydantic import ValidationError
 
-from edi.application.promotion import promote
-from edi.application.registry import list_versions, set_enabled
+from edi.application.promotion import capability_digest, grant_approval, promote
+from edi.application.registry import list_versions, seal_package, set_enabled
+from edi.application.reports import load_report, request_promotion
 from edi.application.rollback import RollbackReport, qualify_rollback, rollback
-from edi.application.state import TrustedState
+from edi.application.skill_run import ActiveRun, run_active_skill
+from edi.application.state import ARTIFACT_DIRNAME, TrustedState
 from edi.domain.errors import DomainError, DomainErrorCode
-from edi.domain.ids import parse_skill_id
+from edi.domain.ids import parse_digest, parse_skill_id
 from edi.domain.models import SkillManifest
+from edi.domain.transitions import SkillVersionState
 from edi.evaluation.contracts import Workflow
 from edi.evaluation.gold import GoldStore
-from edi.evaluation.protocol import PROTOCOL_ID
-from edi.evaluation.verdict import (
-    CaseRow,
-    CaseStatus,
-    CostStatus,
-    LatencySample,
-    Metric,
-    Mode,
-    SecurityRow,
-    SecurityStatus,
-    VerdictName,
-    VerdictReport,
-    verify,
+from edi.evaluation.verdict import VerdictReport, report_from_body
+from edi.persistence.sqlite.repositories import (
+    PromotionRepository,
+    SkillRepository,
+    StoredApproval,
 )
-from edi.persistence.sqlite.repositories import SkillRepository
 from edi.persistence.sqlite.store import (
     PersistenceError,
     active_version_id,
     read_bundle,
+    version_status,
 )
 from edi.security.qualification import Binding, Qualification
 from edi.skills.bundle import validate_package
@@ -111,7 +107,7 @@ class EvidenceLine:
 
 def artifact_dir(state_dir: Path) -> Path:
     """Return the write-once bundle directory for this instance."""
-    return state_dir / "artifacts"
+    return state_dir / ARTIFACT_DIRNAME
 
 
 def list_skills(state: TrustedState) -> tuple[SkillSummary, ...]:
@@ -171,6 +167,131 @@ def run_supplied(
     scratch: Path,
 ) -> SkillRunReceipt:
     """Run one manually supplied package. This does not promote it."""
+    qualification, binding, traces = _qualification(qualification_path, binding_path)
+    image = binding.image_digest.removeprefix("sha256:")
+    package = validate_package(
+        package_path.read_bytes(),
+        ReviewedImage(image_digest=image, packages=[]),
+    )
+    return execute(
+        package,
+        binding,
+        qualification,
+        traces,
+        scratch,
+        role="candidate",
+    )
+
+
+def run_active(
+    state: TrustedState,
+    store: Path,
+    *,
+    skill_id: str,
+    task_id: str,
+    input_path: Path,
+    qualification_path: Path,
+    binding_path: Path,
+    scratch: Path,
+    now: datetime,
+) -> ActiveRun:
+    """Run the active digest for a task. The pointer does not move."""
+    qualification, binding, traces = _qualification(qualification_path, binding_path)
+    try:
+        payload = json.loads(input_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise DomainError(
+            DomainErrorCode.invalid_permission, "skill input is not json"
+        ) from exc
+    return run_active_skill(
+        state,
+        store,
+        skill_id=skill_id,
+        task_id=task_id,
+        qualification=qualification,
+        binding=binding,
+        traces=traces,
+        payload=payload,
+        scratch=scratch,
+        now=now,
+    )
+
+
+@dataclass(frozen=True)
+class Registration:
+    """A sealed packaged version. It is not active and not evaluated."""
+
+    skill_id: str
+    version_id: str
+    digest: str
+
+
+def register_package(
+    state: TrustedState,
+    store: Path,
+    package_path: Path,
+    image_digest: str,
+    now: datetime,
+) -> Registration:
+    """Validate a package against the reviewed image and seal it as packaged."""
+    image = parse_digest(image_digest.removeprefix("sha256:"))
+    package = validate_package(
+        package_path.read_bytes(), ReviewedImage(image_digest=image, packages=[])
+    )
+    version_id = str(uuid4())
+    digest = seal_package(state.connection, store, package, version_id, now)
+    return Registration(package.contract.manifest.skill_id, version_id, digest)
+
+
+def grant_promotion(
+    state: TrustedState,
+    store: Path,
+    *,
+    version_id: str,
+    report_digest: str,
+    expires_at: datetime,
+    now: datetime,
+) -> StoredApproval:
+    """Grant one promotion approval. Every digest comes from trusted state."""
+    if expires_at <= now:
+        raise DomainError(
+            DomainErrorCode.ineligible_promotion, "approval expiry is in the past"
+        )
+    recorded = load_report(state, report_digest)
+    if recorded.version_id != version_id or recorded.report.verdict != "PASS":
+        raise DomainError(
+            DomainErrorCode.ineligible_promotion,
+            "PASS report required",
+        )
+    status = version_status(state.connection, version_id)
+    if status == SkillVersionState.evaluated_pass.value:
+        request_promotion(
+            state, version_id=version_id, report_digest=report_digest, now=now
+        )
+    elif status != SkillVersionState.awaiting_approval.value:
+        raise DomainError(
+            DomainErrorCode.invalid_transition,
+            "version is not awaiting approval",
+        )
+    report = recorded.report
+    manifest = _manifest(read_bundle(store, report.candidate_digest))
+    return grant_approval(
+        state,
+        kind="promotion",
+        run_id=report.run_id,
+        candidate_digest=report.candidate_digest,
+        report_digest=report.digest,
+        protocol_digest=report.protocol_digest,
+        permission_digest=capability_digest(manifest),
+        expires_at=expires_at,
+        actor="operator",
+        now=now,
+    )
+
+
+def _qualification(
+    qualification_path: Path, binding_path: Path
+) -> tuple[Qualification, Binding, dict[str, bytes]]:
     try:
         qualification = Qualification.model_validate_json(
             qualification_path.read_text(encoding="utf-8")
@@ -181,11 +302,6 @@ def run_supplied(
             DomainErrorCode.invalid_permission,
             "qualification record is invalid",
         ) from exc
-    image = binding.image_digest.removeprefix("sha256:")
-    package = validate_package(
-        package_path.read_bytes(),
-        ReviewedImage(image_digest=image, packages=[]),
-    )
     traces: dict[str, bytes] = {}
     for check in qualification.checks.values():
         trace_path = qualification_path.parent / check.trace
@@ -195,14 +311,7 @@ def run_supplied(
                 "qualification trace is missing",
             )
         traces[check.trace] = trace_path.read_bytes()
-    return execute(
-        package,
-        binding,
-        qualification,
-        traces,
-        scratch,
-        role="candidate",
-    )
+    return qualification, binding, traces
 
 
 def inspect_report(path: Path) -> VerdictReport:
@@ -216,34 +325,7 @@ def inspect_report(path: Path) -> VerdictReport:
         ) from exc
     if not isinstance(loaded, dict):
         raise DomainError(DomainErrorCode.digest_mismatch, "report is not an object")
-    report = VerdictReport(
-        candidate_digest=_text(loaded.get("candidate_digest"), "candidate_digest"),
-        baseline=_text(loaded.get("baseline"), "baseline"),
-        protocol_digest=_text(loaded.get("protocol_digest"), "protocol_digest"),
-        image_digest=_text(loaded.get("image_digest"), "image_digest"),
-        evaluator=_text(loaded.get("evaluator"), "evaluator"),
-        run_id=_text(loaded.get("run_id"), "run_id"),
-        cost_status=_cost(loaded.get("cost_status")),
-        metric=_metric(loaded.get("metric")),
-        mode=_mode(loaded.get("mode")),
-        containment_verified=_flag(loaded.get("containment_verified"), "containment"),
-        contract_ok=_flag(loaded.get("contract_ok"), "contract"),
-        provenance_ok=_flag(loaded.get("provenance_ok"), "provenance"),
-        over_lifetime=_flag(loaded.get("over_lifetime"), "over_lifetime"),
-        cases=_cases(loaded.get("cases")),
-        security=_security(loaded.get("security")),
-        timings=_timings(loaded.get("timings", [])),
-        verdict=_verdict(loaded.get("verdict")),
-        reasons=_reasons(loaded.get("reasons")),
-        digest=_text(loaded.get("digest"), "digest"),
-    )
-    if report.evaluator != PROTOCOL_ID:
-        raise DomainError(
-            DomainErrorCode.digest_mismatch,
-            "report does not match the frozen gates",
-        )
-    verify(report)
-    return report
+    return report_from_body(loaded)
 
 
 def approve_skill(
@@ -253,17 +335,28 @@ def approve_skill(
     approval_id: str,
     skill_id: str,
     version_id: str,
-    report: VerdictReport,
+    reviewed: VerdictReport | None,
     now: datetime,
 ) -> None:
-    """Install one digest when the operator approval matches the report."""
+    """Install one digest when the operator approval matches the stored report.
+
+    A report file the operator reviewed must have the approved digest.
+    """
+    if reviewed is not None:
+        approval = PromotionRepository().get_approval(state.connection, approval_id)
+        if approval is None:
+            raise PersistenceError("approval is missing")
+        if reviewed.digest != approval.report_digest:
+            raise DomainError(
+                DomainErrorCode.digest_mismatch,
+                "reviewed report does not match the approval",
+            )
     promote(
         state,
         store,
         approval_id=approval_id,
         skill_id=skill_id,
         version_id=version_id,
-        report=report,
         now=now,
     )
 
@@ -394,130 +487,3 @@ def _object(evidence: str) -> dict[str, object]:
     if not isinstance(parsed, dict):
         return {}
     return parsed
-
-
-def _cases(value: object) -> tuple[CaseRow, ...]:
-    if not isinstance(value, list):
-        raise DomainError(DomainErrorCode.digest_mismatch, "report cases are missing")
-    rows: list[CaseRow] = []
-    for item in value:
-        if not isinstance(item, dict):
-            raise DomainError(DomainErrorCode.digest_mismatch, "report case is invalid")
-        rows.append(
-            CaseRow(
-                _text(item.get("case_id"), "case_id"),
-                _case_status(item.get("status")),
-                _flag(item.get("critical"), "critical"),
-                _flag(item.get("baseline_passed"), "baseline_passed"),
-            )
-        )
-    return tuple(rows)
-
-
-def _security(value: object) -> tuple[SecurityRow, ...]:
-    if not isinstance(value, list):
-        raise DomainError(DomainErrorCode.digest_mismatch, "report security is missing")
-    rows: list[SecurityRow] = []
-    for item in value:
-        if not isinstance(item, dict):
-            raise DomainError(
-                DomainErrorCode.digest_mismatch, "report security is invalid"
-            )
-        rows.append(
-            SecurityRow(
-                _text(item.get("category"), "category"),
-                _security_status(item.get("status")),
-            )
-        )
-    return tuple(rows)
-
-
-def _timings(value: object) -> tuple[LatencySample, ...]:
-    if not isinstance(value, list):
-        raise DomainError(DomainErrorCode.digest_mismatch, "report timings are invalid")
-    samples: list[LatencySample] = []
-    for item in value:
-        if not isinstance(item, dict):
-            raise DomainError(
-                DomainErrorCode.digest_mismatch, "report timing is invalid"
-            )
-        samples.append(
-            LatencySample(
-                _text(item.get("case_id"), "case_id"),
-                _millis(item.get("baseline_ms")),
-                _millis(item.get("candidate_ms")),
-            )
-        )
-    return tuple(samples)
-
-
-def _reasons(value: object) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        raise DomainError(DomainErrorCode.digest_mismatch, "report reasons are missing")
-    reasons: list[str] = []
-    for item in value:
-        reasons.append(_text(item, "reason"))
-    return tuple(reasons)
-
-
-def _millis(value: object) -> tuple[int, ...]:
-    if not isinstance(value, list):
-        raise DomainError(DomainErrorCode.digest_mismatch, "report timing is invalid")
-    samples: list[int] = []
-    for item in value:
-        if not isinstance(item, int) or isinstance(item, bool):
-            raise DomainError(
-                DomainErrorCode.digest_mismatch, "report timing is invalid"
-            )
-        samples.append(item)
-    return tuple(samples)
-
-
-def _text(value: object, label: str) -> str:
-    if not isinstance(value, str) or value == "":
-        raise DomainError(DomainErrorCode.digest_mismatch, f"report {label} is missing")
-    return value
-
-
-def _flag(value: object, label: str) -> bool:
-    if not isinstance(value, bool):
-        raise DomainError(
-            DomainErrorCode.digest_mismatch, f"report {label} is not a boolean"
-        )
-    return value
-
-
-def _case_status(value: object) -> CaseStatus:
-    if value == "passed" or value == "failed" or value == "skipped":
-        return value
-    raise DomainError(DomainErrorCode.digest_mismatch, "report case is invalid")
-
-
-def _security_status(value: object) -> SecurityStatus:
-    if value == "pass" or value == "fail" or value == "unverified":
-        return value
-    raise DomainError(DomainErrorCode.digest_mismatch, "report security is invalid")
-
-
-def _cost(value: object) -> CostStatus:
-    if value == "known" or value == "unknown":
-        return value
-    raise DomainError(DomainErrorCode.digest_mismatch, "report cost is invalid")
-
-
-def _metric(value: object) -> Metric:
-    if value == "correctness" or value == "latency":
-        return value
-    raise DomainError(DomainErrorCode.digest_mismatch, "report metric is invalid")
-
-
-def _mode(value: object) -> Mode:
-    if value == "new_capability" or value == "existing_skill_optimization":
-        return value
-    raise DomainError(DomainErrorCode.digest_mismatch, "report mode is invalid")
-
-
-def _verdict(value: object) -> VerdictName:
-    if value == "PASS" or value == "FAIL" or value == "INCONCLUSIVE":
-        return value
-    raise DomainError(DomainErrorCode.digest_mismatch, "report verdict is invalid")

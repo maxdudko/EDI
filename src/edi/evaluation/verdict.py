@@ -6,6 +6,7 @@ or a reuse record.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -258,6 +259,38 @@ def accept_promotion(
         )
 
 
+def report_from_body(loaded: Mapping[str, object]) -> VerdictReport:
+    """Rebuild a sealed report from its fields and recompute the verdict."""
+    report = VerdictReport(
+        candidate_digest=_text(loaded.get("candidate_digest"), "candidate_digest"),
+        baseline=_text(loaded.get("baseline"), "baseline"),
+        protocol_digest=_text(loaded.get("protocol_digest"), "protocol_digest"),
+        image_digest=_text(loaded.get("image_digest"), "image_digest"),
+        evaluator=_text(loaded.get("evaluator"), "evaluator"),
+        run_id=_text(loaded.get("run_id"), "run_id"),
+        cost_status=_cost(loaded.get("cost_status")),
+        metric=_metric(loaded.get("metric")),
+        mode=_mode(loaded.get("mode")),
+        containment_verified=_flag(loaded.get("containment_verified"), "containment"),
+        contract_ok=_flag(loaded.get("contract_ok"), "contract"),
+        provenance_ok=_flag(loaded.get("provenance_ok"), "provenance"),
+        over_lifetime=_flag(loaded.get("over_lifetime"), "over_lifetime"),
+        cases=_cases(loaded.get("cases")),
+        security=_security(loaded.get("security")),
+        timings=_timings(loaded.get("timings", [])),
+        verdict=_verdict(loaded.get("verdict")),
+        reasons=_reasons(loaded.get("reasons")),
+        digest=_text(loaded.get("digest"), "digest"),
+    )
+    if report.evaluator != PROTOCOL_ID:
+        raise DomainError(
+            DomainErrorCode.digest_mismatch,
+            "report does not match the frozen gates",
+        )
+    verify(report)
+    return report
+
+
 def _decide(
     *,
     cases: tuple[CaseRow, ...],
@@ -402,3 +435,130 @@ def _fail(reason: str) -> tuple[VerdictName, tuple[str, ...]]:
 
 def _inconclusive(reason: str) -> tuple[VerdictName, tuple[str, ...]]:
     return "INCONCLUSIVE", (reason,)
+
+
+def _cases(value: object) -> tuple[CaseRow, ...]:
+    if not isinstance(value, list):
+        raise DomainError(DomainErrorCode.digest_mismatch, "report cases are missing")
+    rows: list[CaseRow] = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise DomainError(DomainErrorCode.digest_mismatch, "report case is invalid")
+        rows.append(
+            CaseRow(
+                _text(item.get("case_id"), "case_id"),
+                _case_status(item.get("status")),
+                _flag(item.get("critical"), "critical"),
+                _flag(item.get("baseline_passed"), "baseline_passed"),
+            )
+        )
+    return tuple(rows)
+
+
+def _security(value: object) -> tuple[SecurityRow, ...]:
+    if not isinstance(value, list):
+        raise DomainError(DomainErrorCode.digest_mismatch, "report security is missing")
+    rows: list[SecurityRow] = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise DomainError(
+                DomainErrorCode.digest_mismatch, "report security is invalid"
+            )
+        rows.append(
+            SecurityRow(
+                _text(item.get("category"), "category"),
+                _security_status(item.get("status")),
+            )
+        )
+    return tuple(rows)
+
+
+def _timings(value: object) -> tuple[LatencySample, ...]:
+    if not isinstance(value, list):
+        raise DomainError(DomainErrorCode.digest_mismatch, "report timings are invalid")
+    samples: list[LatencySample] = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise DomainError(
+                DomainErrorCode.digest_mismatch, "report timing is invalid"
+            )
+        samples.append(
+            LatencySample(
+                _text(item.get("case_id"), "case_id"),
+                _millis(item.get("baseline_ms")),
+                _millis(item.get("candidate_ms")),
+            )
+        )
+    return tuple(samples)
+
+
+def _reasons(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise DomainError(DomainErrorCode.digest_mismatch, "report reasons are missing")
+    reasons: list[str] = []
+    for item in value:
+        reasons.append(_text(item, "reason"))
+    return tuple(reasons)
+
+
+def _millis(value: object) -> tuple[int, ...]:
+    if not isinstance(value, list):
+        raise DomainError(DomainErrorCode.digest_mismatch, "report timing is invalid")
+    samples: list[int] = []
+    for item in value:
+        if not isinstance(item, int) or isinstance(item, bool):
+            raise DomainError(
+                DomainErrorCode.digest_mismatch, "report timing is invalid"
+            )
+        samples.append(item)
+    return tuple(samples)
+
+
+def _text(value: object, label: str) -> str:
+    if not isinstance(value, str) or value == "":
+        raise DomainError(DomainErrorCode.digest_mismatch, f"report {label} is missing")
+    return value
+
+
+def _flag(value: object, label: str) -> bool:
+    if not isinstance(value, bool):
+        raise DomainError(
+            DomainErrorCode.digest_mismatch, f"report {label} is not a boolean"
+        )
+    return value
+
+
+def _case_status(value: object) -> CaseStatus:
+    if value == "passed" or value == "failed" or value == "skipped":
+        return value
+    raise DomainError(DomainErrorCode.digest_mismatch, "report case is invalid")
+
+
+def _security_status(value: object) -> SecurityStatus:
+    if value == "pass" or value == "fail" or value == "unverified":
+        return value
+    raise DomainError(DomainErrorCode.digest_mismatch, "report security is invalid")
+
+
+def _cost(value: object) -> CostStatus:
+    if value == "known" or value == "unknown":
+        return value
+    raise DomainError(DomainErrorCode.digest_mismatch, "report cost is invalid")
+
+
+def _metric(value: object) -> Metric:
+    if value == "correctness" or value == "latency":
+        return value
+    raise DomainError(DomainErrorCode.digest_mismatch, "report metric is invalid")
+
+
+def _mode(value: object) -> Mode:
+    if value == "new_capability" or value == "existing_skill_optimization":
+        return value
+    raise DomainError(DomainErrorCode.digest_mismatch, "report mode is invalid")
+
+
+def _verdict(value: object) -> VerdictName:
+    if value == "PASS" or value == "FAIL" or value == "INCONCLUSIVE":
+        return value
+    raise DomainError(DomainErrorCode.digest_mismatch, "report verdict is invalid")

@@ -14,7 +14,8 @@ import pytest
 from pydantic import ValidationError
 
 from edi.evaluation.readiness import EvidenceState, ItemEvidence, host_evidence
-from edi.security.bounded import capture, validate_result_archive
+from edi.security.bounded import capture, validate_result_archive, validate_result_bytes
+from edi.security.job import RESULT_EXPORT_SCRIPT
 from edi.security.qualification import (
     CONTROLS,
     Binding,
@@ -173,20 +174,20 @@ def test_supervisor_exports_live_tmpfs_and_removes_container(
 
     def fake_capture(argv: list[str], **kwargs: object) -> ProcessResult:
         calls.append(argv)
-        if argv[1] == "cp":
-            return ProcessResult(0, archive(payload), "completed")
+        if RESULT_EXPORT_SCRIPT in argv:
+            return ProcessResult(0, payload, "completed")
         return ProcessResult(0, b"", "completed")
 
     monkeypatch.setitem(runner.job.__func__.__globals__, "capture", fake_capture)
     monkeypatch.setitem(
         runner.job.__func__.__globals__,
-        "validate_result_archive",
-        lambda data: validate_result_archive(data, limit=1024),
+        "validate_result_bytes",
+        lambda data, limit=1024: validate_result_bytes(data, limit=1024),
     )
     runner.job("synthetic", collect_result=True)
     assert runner.result_rejected
     assert runner.cleanup_ok
-    assert [call[1] for call in calls] == ["run", "exec", "cp", "rm", "ps"]
+    assert [call[1] for call in calls] == ["run", "exec", "exec", "rm", "ps"]
     launch = calls[0]
     assert launch[2] == "-d"
     assert launch[launch.index("--network") + 1] == "none"

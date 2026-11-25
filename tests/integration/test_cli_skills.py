@@ -19,11 +19,11 @@ from edi.application.state import TrustedState, open_state
 from edi.cli.main import main
 from edi.domain.canonical import canonical_bytes
 from edi.domain.models import AuditEvent
-from edi.domain.transitions import transition_skill_version
 from edi.evaluation.verdict import VerdictReport, judge, report_body
 from edi.persistence.sqlite.repositories import StoredApproval
 from edi.persistence.sqlite.store import active_version_id
 from edi.skills.bundle import validate_package
+from tests.unit.report_samples import awaiting, evaluated
 from tests.unit.skill_samples import IMAGE_DIGEST, load_members, offline_image, pack
 from tests.unit.test_verdict import _cases, _security
 
@@ -213,6 +213,95 @@ def test_rollback_check_and_evidence_hide_gold(
     assert MARKER not in shown
 
 
+def test_register_grant_and_approve_use_the_stored_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = open_state(tmp_path / "state", tmp_path / "config", MIGRATIONS, now=NOW)
+    state.close()
+    archive = tmp_path / "skill.tar"
+    archive.write_bytes(pack(load_members()))
+    code, out, err = _run(
+        tmp_path,
+        [
+            "skill",
+            "register",
+            "--package",
+            os.fspath(archive),
+            "--image",
+            f"sha256:{IMAGE_DIGEST}",
+            "--json",
+        ],
+        capsys,
+    )
+    assert code == 0, err
+    registered = json.loads(out)
+    assert registered["status"] == "packaged"
+    skill_id = str(registered["skill_id"])
+    version_id = str(registered["version_id"])
+    digest = str(registered["digest"])
+    assert _active(tmp_path, skill_id) is None
+    report = _judged(digest)
+    grant = [
+        "skill",
+        "grant-approval",
+        "--version",
+        version_id,
+        "--report-digest",
+        report.digest,
+        "--expires-at",
+        LATER.isoformat(),
+    ]
+    code, _out, err = _run(tmp_path, grant, capsys)
+    assert code == 1
+    assert "report is missing" in err
+    state = open_state(tmp_path / "state", tmp_path / "config", MIGRATIONS, now=NOW)
+    evaluated(state, artifact_dir(state.state_dir), skill_id, version_id, report, NOW)
+    state.close()
+    code, _out, err = _run(tmp_path, [*grant[:-1], "2020-01-01T00:00:00+00:00"], capsys)
+    assert code == 1
+    assert "past" in err
+    code, out, err = _run(tmp_path, [*grant, "--json"], capsys)
+    assert code == 0, err
+    approval = json.loads(out)
+    assert approval["candidate_digest"] == digest
+    assert approval["report_digest"] == report.digest
+    assert _active(tmp_path, skill_id) is None
+    approve = [
+        "skill",
+        "approve",
+        "--skill",
+        skill_id,
+        "--version",
+        version_id,
+        "--approval",
+        str(approval["approval_id"]),
+    ]
+    code, out, err = _run(tmp_path, approve, capsys)
+    assert code == 0, err
+    assert f"active_digest: {digest}" in out
+    assert _active(tmp_path, skill_id) == version_id
+    code, _out, err = _run(tmp_path, approve, capsys)
+    assert code == 1
+    assert "consumed" in err
+
+
+def _judged(digest: str) -> VerdictReport:
+    return judge(
+        candidate_digest=digest,
+        baseline="unsupported",
+        protocol_digest=PROTOCOL,
+        image_digest=IMAGE,
+        run_id="00000000-0000-4000-8000-0000000000d5",
+        cases=_cases(24),
+        security=_security("pass"),
+        containment_verified=True,
+        contract_ok=True,
+        provenance_ok=True,
+        metric="correctness",
+        mode="new_capability",
+    )
+
+
 def _approve(skill_id: str, approval_id: str, report: Path) -> list[str]:
     return [
         "skill",
@@ -271,7 +360,6 @@ def _promoted(
         approval_id=approval.id,
         skill_id=skill_id,
         version_id=VERSION,
-        report=report,
         now=NOW,
     )
     return state, skill_id, digest, report, permission
@@ -285,7 +373,6 @@ def _ready(
     digest = seal_package(
         state.connection, artifact_dir(state.state_dir), package, VERSION, NOW
     )
-    _awaiting(state, VERSION)
     report = judge(
         candidate_digest=digest,
         baseline="unsupported",
@@ -299,6 +386,14 @@ def _ready(
         provenance_ok=True,
         metric="correctness",
         mode="new_capability",
+    )
+    awaiting(
+        state,
+        artifact_dir(state.state_dir),
+        package.contract.manifest.skill_id,
+        VERSION,
+        report,
+        NOW,
     )
     return (
         state,
@@ -329,24 +424,5 @@ def _grant(
         permission_digest=permission,
         expires_at=expires_at,
         actor="operator",
+        now=NOW,
     )
-
-
-def _awaiting(state: TrustedState, version_id: str) -> None:
-    _record(state, version_id, "packaged", "evaluated_pass", "evaluator")
-    _record(state, version_id, "evaluated_pass", "awaiting_approval", "application")
-
-
-def _record(
-    state: TrustedState, version_id: str, current: str, target: str, actor: str
-) -> None:
-    status = transition_skill_version(current, target, actor)
-    cursor = state.connection.execute(
-        """
-        UPDATE skill_versions
-        SET status = ?
-        WHERE id = ? AND status = ?
-        """,
-        (status.value, version_id, current),
-    )
-    assert cursor.rowcount == 1

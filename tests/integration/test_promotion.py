@@ -16,11 +16,11 @@ from edi.application.promotion import (
 from edi.application.registry import seal_package
 from edi.application.state import TrustedState, open_state
 from edi.domain.errors import DomainError, DomainErrorCode
-from edi.domain.transitions import transition_skill_version
 from edi.evaluation.verdict import VerdictReport, judge
 from edi.persistence.sqlite.repositories import StoredApproval
-from edi.persistence.sqlite.store import active_version_id
+from edi.persistence.sqlite.store import PersistenceError, active_version_id
 from edi.skills.bundle import validate_package
+from tests.unit.report_samples import awaiting
 from tests.unit.skill_samples import load_members, offline_image, pack
 from tests.unit.test_verdict import _cases, _security
 
@@ -45,7 +45,6 @@ def test_experiment_expired_and_escalated_consent_do_not_install(
             approval_id=experiment.id,
             skill_id=skill_id,
             version_id=VERSION,
-            report=report,
             now=NOW,
         )
     assert caught.value.code is DomainErrorCode.ineligible_promotion
@@ -57,7 +56,6 @@ def test_experiment_expired_and_escalated_consent_do_not_install(
             approval_id=expired.id,
             skill_id=skill_id,
             version_id=VERSION,
-            report=report,
             now=NOW,
         )
     escalated = _grant(state, report, "ff" * 32)
@@ -68,7 +66,6 @@ def test_experiment_expired_and_escalated_consent_do_not_install(
             approval_id=escalated.id,
             skill_id=skill_id,
             version_id=VERSION,
-            report=report,
             now=NOW,
         )
     assert escalated_error.value.code is DomainErrorCode.ineligible_promotion
@@ -88,29 +85,26 @@ def test_digest_mismatch_missing_report_and_second_consume_keep_the_pointer(
             approval_id=mismatched.id,
             skill_id=skill_id,
             version_id=VERSION,
-            report=report,
             now=NOW,
         )
-    allowed = _grant(state, report, permission)
-    with pytest.raises(DomainError) as missing:
+    unrecorded = _grant(state, _forged(report), permission)
+    with pytest.raises(PersistenceError, match="report is missing"):
         promote(
             state,
             store,
-            approval_id=allowed.id,
+            approval_id=unrecorded.id,
             skill_id=skill_id,
             version_id=VERSION,
-            report=None,
             now=NOW,
         )
-    assert missing.value.code is DomainErrorCode.ineligible_promotion
     assert active_version_id(state.connection, skill_id) is None
+    allowed = _grant(state, report, permission)
     promote(
         state,
         store,
         approval_id=allowed.id,
         skill_id=skill_id,
         version_id=VERSION,
-        report=report,
         now=NOW,
     )
     assert active_version_id(state.connection, skill_id) == VERSION
@@ -121,7 +115,6 @@ def test_digest_mismatch_missing_report_and_second_consume_keep_the_pointer(
             approval_id=allowed.id,
             skill_id=skill_id,
             version_id=VERSION,
-            report=report,
             now=LATER,
         )
     assert active_version_id(state.connection, skill_id) == VERSION
@@ -146,21 +139,8 @@ def _ready(
     package = validate_package(pack(load_members()), offline_image())
     store = tmp_path / "bundles"
     digest = seal_package(state.connection, store, package, VERSION, NOW)
-    _awaiting(state, VERSION)
-    report = judge(
-        candidate_digest=digest,
-        baseline="unsupported",
-        protocol_digest=PROTOCOL,
-        image_digest=IMAGE,
-        run_id="00000000-0000-4000-8000-0000000000d2",
-        cases=_cases(24),
-        security=_security("pass"),
-        containment_verified=True,
-        contract_ok=True,
-        provenance_ok=True,
-        metric="correctness",
-        mode="new_capability",
-    )
+    report = _judged(digest)
+    awaiting(state, store, package.contract.manifest.skill_id, VERSION, report, NOW)
     return (
         state,
         store,
@@ -169,6 +149,29 @@ def _ready(
         report,
         capability_digest(package.contract.manifest),
     )
+
+
+def _judged(
+    digest: str, run_id: str = "00000000-0000-4000-8000-0000000000d2"
+) -> VerdictReport:
+    return judge(
+        candidate_digest=digest,
+        baseline="unsupported",
+        protocol_digest=PROTOCOL,
+        image_digest=IMAGE,
+        run_id=run_id,
+        cases=_cases(24),
+        security=_security("pass"),
+        containment_verified=True,
+        contract_ok=True,
+        provenance_ok=True,
+        metric="correctness",
+        mode="new_capability",
+    )
+
+
+def _forged(report: VerdictReport) -> VerdictReport:
+    return _judged(report.candidate_digest, "00000000-0000-4000-8000-0000000000d9")
 
 
 def _grant(
@@ -192,24 +195,5 @@ def _grant(
         permission_digest=permission,
         expires_at=expires_at,
         actor="operator",
+        now=NOW,
     )
-
-
-def _awaiting(state: TrustedState, version_id: str) -> None:
-    _record(state, version_id, "packaged", "evaluated_pass", "evaluator")
-    _record(state, version_id, "evaluated_pass", "awaiting_approval", "application")
-
-
-def _record(
-    state: TrustedState, version_id: str, current: str, target: str, actor: str
-) -> None:
-    status = transition_skill_version(current, target, actor)
-    cursor = state.connection.execute(
-        """
-        UPDATE skill_versions
-        SET status = ?
-        WHERE id = ? AND status = ?
-        """,
-        (status.value, version_id, current),
-    )
-    assert cursor.rowcount == 1

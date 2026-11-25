@@ -12,7 +12,9 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-from edi.application.state import TrustedState
+from edi.application.lease import TaskLease
+from edi.application.reports import load_report
+from edi.application.state import TrustedState, recover_promotions
 from edi.domain.canonical import canonical_bytes, seal
 from edi.domain.errors import DomainError, DomainErrorCode
 from edi.domain.models import AuditEvent, EvaluationReport, SkillManifest, Verdict
@@ -50,8 +52,9 @@ def grant_approval(
     permission_digest: str,
     expires_at: datetime,
     actor: str,
+    now: datetime,
 ) -> StoredApproval:
-    """Insert one consent row. The active pointer stays unchanged."""
+    """Insert and audit one consent row. The active pointer stays unchanged."""
     if actor != "operator" or kind not in _KINDS:
         raise DomainError(
             DomainErrorCode.invalid_transition,
@@ -69,8 +72,10 @@ def grant_approval(
         expires_at=expires_at,
         consumed_at=None,
     )
+    event = _granted(state, row, now)
     with transaction(state.connection):
         PromotionRepository().insert_approval(state.connection, row)
+        state.audit.append(state.connection, event)
     return row
 
 
@@ -112,16 +117,20 @@ def promote(
     approval_id: str,
     skill_id: str,
     version_id: str,
-    report: VerdictReport | None,
     now: datetime,
 ) -> None:
-    """Consume one promotion approval and move the pointer in one transaction."""
-    if report is None:
-        raise DomainError(
-            DomainErrorCode.ineligible_promotion,
-            "promotion report is missing",
-        )
+    """Consume one promotion approval and move the pointer in one transaction.
+
+    The report comes from the evaluator store, not from the caller.
+    """
     approval = _required(state, approval_id)
+    stored = load_report(state, approval.report_digest)
+    if stored.skill_id != skill_id or stored.version_id != version_id:
+        raise DomainError(
+            DomainErrorCode.digest_mismatch,
+            "report does not belong to this version",
+        )
+    report = stored.report
     _eligible(approval, report, now)
     data = read_bundle(store, report.candidate_digest)
     if capability_digest(_manifest(data)) != approval.permission_digest:
@@ -143,23 +152,26 @@ def promote(
             "version is not awaiting approval",
         )
     accept_promotion(report, approval.report_digest, approval.candidate_digest)
+    with TaskLease(state.state_dir, approval_id):
+        _commit(state, approval, report, skill_id, version_id, now)
+
+
+def _commit(
+    state: TrustedState,
+    approval: StoredApproval,
+    report: VerdictReport,
+    skill_id: str,
+    version_id: str,
+    now: datetime,
+) -> None:
     attempt_id = stage_promotion(
         state,
-        approval_id=approval_id,
+        approval_id=approval.id,
         skill_id=skill_id,
         version_id=version_id,
         digest=approval.candidate_digest,
     )
-    domain_report = EvaluationReport(
-        schema_version=1,
-        id=report.run_id,
-        run_id=report.run_id,
-        candidate_digest=report.candidate_digest,
-        baseline=report.baseline,
-        protocol_digest=report.protocol_digest,
-        image_digest=report.image_digest,
-        verdict=Verdict.PASS,
-    )
+    domain_report = domain_pass(report)
     previous = active_version_id(state.connection, skill_id)
     previous_status = (
         None if previous is None else version_status(state.connection, previous)
@@ -192,34 +204,25 @@ def promote(
         state.audit.append(state.connection, event)
 
 
+def domain_pass(report: VerdictReport) -> EvaluationReport:
+    """The domain view of a stored PASS report for a pointer transition."""
+    return EvaluationReport(
+        schema_version=1,
+        id=report.run_id,
+        run_id=report.run_id,
+        candidate_digest=report.candidate_digest,
+        baseline=report.baseline,
+        protocol_digest=report.protocol_digest,
+        image_digest=report.image_digest,
+        verdict=Verdict(report.verdict),
+    )
+
+
 def reconcile_promotion(
     state: TrustedState, store: Path, *, now: datetime
 ) -> tuple[str, ...]:
-    """Fail staged attempts and report a missing committed bundle.
-
-    The active pointer is not moved, and a staged digest is not installed.
-    """
-    repository = PromotionRepository()
-    staged = repository.list_attempts(state.connection, "staged")
-    committed = repository.list_attempts(state.connection, "committed")
-    corrupt: list[str] = []
-    with transaction(state.connection):
-        for attempt in staged:
-            repository.mark_attempt(state.connection, attempt.id, "failed")
-            state.audit.append(
-                state.connection,
-                _recovery(state, attempt, "promotion.failed", now),
-            )
-        for attempt in committed:
-            try:
-                read_bundle(store, attempt.digest)
-            except (PersistenceError, DomainError, OSError):
-                corrupt.append(attempt.digest)
-                state.audit.append(
-                    state.connection,
-                    _recovery(state, attempt, "promotion.corrupt", now),
-                )
-    return tuple(corrupt)
+    """Run promotion recovery on demand. ``open_state`` also runs it."""
+    return recover_promotions(state, store, now=now)
 
 
 def _eligible(approval: StoredApproval, report: VerdictReport, now: datetime) -> None:
@@ -286,21 +289,20 @@ def _event(state: TrustedState, approval: StoredApproval, now: datetime) -> Audi
     )
 
 
-def _recovery(
-    state: TrustedState, attempt: StoredAttempt, action: str, now: datetime
-) -> AuditEvent:
+def _granted(state: TrustedState, row: StoredApproval, now: datetime) -> AuditEvent:
     evidence = {
-        "attempt_id": attempt.id,
-        "digest": attempt.digest,
-        "state": attempt.state,
+        "candidate_digest": row.candidate_digest,
+        "expires_at": row.expires_at.isoformat(),
+        "kind": row.kind,
+        "report_digest": row.report_digest,
     }
     return AuditEvent(
         schema_version=1,
         id=str(uuid4()),
         edi_instance_id=state.identity.id,
-        actor="host_recovery",
-        action=action,
-        target=attempt.id,
+        actor="operator",
+        action="approval.granted",
+        target=row.id,
         event_time=now,
         task_id=None,
         evidence=canonical_bytes(evidence).decode("utf-8"),

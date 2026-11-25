@@ -79,6 +79,25 @@ def capture(
     return ProcessResult(process.returncode, bytes(output), reason)
 
 
+def validate_result_bytes(data: bytes, *, limit: int = 10 * 1024 * 1024) -> bytes:
+    """Accept one JSON object no larger than the structured-output cap."""
+    import json
+
+    if len(data) > limit:
+        raise ValueError("result_limit")
+    try:
+        value = json.loads(data)
+    except json.JSONDecodeError as exc:
+        raise ValueError("result_schema") from exc
+    if (
+        not isinstance(value, dict)
+        or type(value.get("schema_version")) is not int
+        or value["schema_version"] != 1
+    ):
+        raise ValueError("result_schema")
+    return data
+
+
 def validate_result_archive(data: bytes, *, limit: int = 10 * 1024 * 1024) -> bytes:
     """Validate Docker's single-file tar export without extracting host paths."""
     import io

@@ -11,6 +11,7 @@ import os
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from edi.application.config import (
@@ -600,10 +601,21 @@ def _show_text(payload: dict[str, object]) -> str:
 
 
 def _usage(trace: TaskTrace) -> tuple[str, str | None]:
+    """Total every send. Unknown usage on any send makes the total unknown."""
     if trace.model_calls == ():
         return "none", None
-    call = trace.model_calls[-1]
-    return call.usage_status, call.estimated_usd
+    statuses = {call.usage_status for call in trace.model_calls}
+    status = "measured"
+    for weaker in ("estimated", "unknown"):
+        if weaker in statuses:
+            status = weaker
+    total = Decimal(0)
+    for call in trace.model_calls:
+        try:
+            total += Decimal(call.estimated_usd)
+        except InvalidOperation:
+            return "unknown", None
+    return status, format(total, "f")
 
 
 def _usage_line(payload: dict[str, object]) -> str:

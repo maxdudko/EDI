@@ -10,7 +10,7 @@ import pytest
 
 from edi.domain.errors import DomainError, DomainErrorCode
 from edi.environment.linux_workspace.staging import STAGED_INPUT_MAX_BYTES
-from edi.skills.bundle import validate_package
+from edi.skills.bundle import canonical_package, open_sealed, validate_package
 from edi.skills.contract import LockedPackage
 from tests.unit.skill_samples import IMAGE_DIGEST, load_members, offline_image, pack
 
@@ -141,3 +141,29 @@ def test_host_path_does_not_validate() -> None:
         validate_package(pack(members), offline_image())
     assert caught.value.code is DomainErrorCode.invalid_permission
     assert "host path" in str(caught.value)
+
+
+def test_sealed_bytes_reopen_as_the_same_package() -> None:
+    members = load_members()
+    package = validate_package(pack(members), offline_image())
+    data, digest = canonical_package(members)
+    reopened = open_sealed(data, offline_image())
+    assert reopened.digest == digest == package.digest
+    assert reopened.members == package.members
+
+
+def test_non_canonical_or_unsafe_sealed_bytes_do_not_reopen() -> None:
+    members = load_members()
+    data, _digest = canonical_package(members)
+    spaced = json.dumps(json.loads(data), indent=1).encode("utf-8")
+    with pytest.raises(DomainError) as caught:
+        open_sealed(spaced, offline_image())
+    assert caught.value.code is DomainErrorCode.digest_mismatch
+    unsafe = dict(members)
+    unsafe["skill.py"] = b"import socket\n" + unsafe["skill.py"]
+    sealed, _ = canonical_package(unsafe)
+    with pytest.raises(DomainError) as refused:
+        open_sealed(sealed, offline_image())
+    assert refused.value.code is DomainErrorCode.unknown_privileged_operation
+    with pytest.raises(DomainError):
+        open_sealed(b"not json", offline_image())

@@ -6,7 +6,16 @@ import pytest
 
 from edi.domain.errors import DomainError, DomainErrorCode
 from edi.evaluation.protocol import JOB_MEMORY_MIB, JOB_PIDS, JOB_VCPU
-from edi.security.job import LAUNCH_SCRIPT, argv, build_spec, copy_argv
+from edi.security.bounded import validate_result_bytes
+from edi.security.job import (
+    LAUNCH_SCRIPT,
+    RESULT_EXPORT_SCRIPT,
+    SCRATCH_TMPFS,
+    argv,
+    build_spec,
+    copy_argv,
+    host_mount_exposed,
+)
 from edi.security.qualification import Binding
 
 _IMAGE = "sha256:" + "cd" * 32
@@ -43,6 +52,35 @@ def test_caps_match_the_protocol() -> None:
     )
     assert spec.input_mount == "/input"
     assert spec.scratch_mount == "/scratch"
+
+
+def test_scratch_tmpfs_is_writable_by_the_job_user() -> None:
+    command = argv(build_spec(_binding(), "candidate"))
+    assert SCRATCH_TMPFS in command
+    assert "uid=65532" in SCRATCH_TMPFS
+    assert "gid=65532" in SCRATCH_TMPFS
+
+
+def test_overlay_lowerdir_is_not_a_home_mount() -> None:
+    mounts = (
+        "overlay / overlay ro,relatime,lowerdir=/home/edi-runner/.local/share/docker/x "
+        "0 0\n"
+        "tmpfs /scratch tmpfs rw 0 0\n"
+    )
+    assert host_mount_exposed(mounts) is False
+    assert host_mount_exposed("ext4 /home/edi-runner ext4 rw 0 0\n") is True
+    assert host_mount_exposed("tmpfs /var/lib/edi-evaluator tmpfs rw 0 0\n") is True
+    assert host_mount_exposed("/run/user/1001/docker.sock /sock none rw 0 0\n") is True
+
+
+def test_result_export_reads_the_tmpfs_from_inside_the_job() -> None:
+    command = copy_argv("edi-" + "ab" * 16)
+    assert command[1] == "exec"
+    assert RESULT_EXPORT_SCRIPT in command
+    assert "cp" not in command
+    assert validate_result_bytes(b'{"schema_version":1}') == b'{"schema_version":1}'
+    with pytest.raises(ValueError):
+        validate_result_bytes(b"x" * (10 * 1024 * 1024 + 1))
 
 
 def test_caller_image_and_mount_are_rejected() -> None:

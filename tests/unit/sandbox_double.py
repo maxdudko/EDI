@@ -2,29 +2,17 @@
 
 from __future__ import annotations
 
-import io
 import shutil
 import subprocess
 import sys
-import tarfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from edi.security.bounded import ProcessResult
-from edi.security.job import LAUNCH_SCRIPT
+from edi.security.job import LAUNCH_SCRIPT, RESULT_EXPORT_SCRIPT
 
 Runner = Callable[[Sequence[str], bytes], ProcessResult]
 _COUNTERS = b"memory:2048\npids:2\n"
-
-
-def tar_bytes(payload: bytes) -> bytes:
-    """Return one uncompressed docker-cp archive for result.json."""
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:") as archive:
-        info = tarfile.TarInfo("result.json")
-        info.size = len(payload)
-        archive.addfile(info, io.BytesIO(payload))
-    return buffer.getvalue()
 
 
 def scripted(
@@ -41,19 +29,21 @@ def scripted(
         del stdin
         if seen is not None:
             seen.append(list(command))
-        kind = command[1] if len(command) > 1 else ""
+        kind = _kind(command)
         if kind == "rm":
             return ProcessResult(0, b"", "completed")
         if kind == "run" and on_run is not None:
             on_run()
         if fail is not None and kind == "run":
             return ProcessResult(0, b"", fail)
-        if kind == "exec":
-            return ProcessResult(0, cgroup, "completed")
-        if kind == "cp":
+        if _exports_result(command):
             if result is None:
                 return ProcessResult(0, b"", "completed")
-            return ProcessResult(0, tar_bytes(result), "completed")
+            return ProcessResult(0, result, "completed")
+        if kind == "exec":
+            return ProcessResult(0, b"", "completed")
+        if kind == "inspect":
+            return ProcessResult(0, cgroup, "completed")
         return ProcessResult(0, b"cid\n", "completed")
 
     return runner
@@ -64,25 +54,40 @@ def script_runner(root: Path) -> Runner:
     held: dict[str, bytes] = {}
 
     def runner(command: Sequence[str], stdin: bytes = b"") -> ProcessResult:
-        kind = command[1] if len(command) > 1 else ""
+        kind = _kind(command)
         if kind == "run":
             slot = root / "launch"
             if slot.exists():
                 shutil.rmtree(slot)
             held["out"] = run_launch(stdin, slot)
             return ProcessResult(0, b"cid\n", "completed")
+        if _exports_result(command):
+            return ProcessResult(0, held.get("out", b""), "completed")
         if kind == "exec":
+            return ProcessResult(0, b"", "completed")
+        if kind == "inspect":
             return ProcessResult(0, _COUNTERS, "completed")
-        if kind == "cp":
-            body = held.get("out", b"")
-            if body == b"":
-                return ProcessResult(0, b"", "completed")
-            return ProcessResult(0, tar_bytes(body), "completed")
         if kind == "rm":
             return ProcessResult(0, b"", "completed")
         return ProcessResult(1, b"", "completed")
 
     return runner
+
+
+def _exports_result(command: Sequence[str]) -> bool:
+    return RESULT_EXPORT_SCRIPT in command
+
+
+def _kind(command: Sequence[str]) -> str:
+    """Return the docker verb. ``--host`` may sit between the binary and the verb."""
+    for item in command[1:]:
+        if item in {"run", "exec", "inspect", "cp", "rm", "stats"}:
+            return item
+        if item.startswith("-"):
+            continue
+        if item.startswith(("unix://", "tcp://")):
+            continue
+    return command[1] if len(command) > 1 else ""
 
 
 def run_launch(stdin: bytes, scratch: Path) -> bytes:

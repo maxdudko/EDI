@@ -67,11 +67,15 @@ def create_workspace_grant(
         root_hint=os.fspath(root),
         created_at=now,
     )
+    event = _grant_event(state, "workspace.grant", grant, now)
     with transaction(state.connection):
         state.permissions.insert(
             state.connection, grant, edi_instance_id=state.identity.id
         )
         WorkspaceBindingRepository().insert(state.connection, binding)
+        state.audit.append(
+            state.connection, event, secret=stored_secret(state.state_dir)
+        )
     return grant
 
 
@@ -119,7 +123,34 @@ def revoke_workspace_grant(
 ) -> PermissionGrant:
     """Set revoked_at once. A second call leaves the first timestamp in place."""
     with transaction(state.connection):
-        return state.permissions.revoke(state.connection, grant_id, when=now)
+        revoked = state.permissions.revoke(state.connection, grant_id, when=now)
+        state.audit.append(
+            state.connection,
+            _grant_event(state, "workspace.revoke", revoked, now),
+            secret=stored_secret(state.state_dir),
+        )
+        return revoked
+
+
+def _grant_event(
+    state: TrustedState, action: str, grant: PermissionGrant, now: datetime
+) -> AuditEvent:
+    return AuditEvent(
+        schema_version=1,
+        id=str(uuid4()),
+        edi_instance_id=state.identity.id,
+        actor="operator",
+        action=action,
+        target=grant.id,
+        event_time=now,
+        task_id=None,
+        evidence=canonical_bytes(
+            {
+                "actions": ",".join(sorted(str(a) for a in grant.actions)),
+                "scope": grant.resource_scope,
+            }
+        ).decode("utf-8"),
+    )
 
 
 def list_workspace(

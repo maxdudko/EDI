@@ -6,8 +6,10 @@ Candidate and promoted skills use the same flags.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
@@ -32,15 +34,26 @@ LAUNCH_SCRIPT = (
     "pathlib.Path('/scratch/ready').write_text('1')\n"
     "time.sleep(30)\n"
 )
-CGROUP_SCRIPT = (
-    "import pathlib\n"
-    "root=pathlib.Path('/sys/fs/cgroup')\n"
-    "memory=(root/'memory.current').read_text().strip()\n"
-    "pids=(root/'pids.current').read_text().strip()\n"
-    "print('memory:'+memory)\n"
-    "print('pids:'+pids)\n"
+READY_SCRIPT = (
+    "from pathlib import Path\n"
+    "import time\n"
+    "while not Path('/scratch/ready').exists():\n"
+    " time.sleep(0.01)\n"
+)
+# docker cp reads the container snapshot and skips tmpfs. Read the scratch
+# file from inside the mount namespace instead.
+RESULT_EXPORT_SCRIPT = (
+    "from pathlib import Path\n"
+    "import sys\n"
+    "sys.stdout.buffer.write(Path('/scratch/result.json').read_bytes())\n"
 )
 _JOB_NAME = re.compile(r"edi-[0-9a-f]{32}")
+# The job user is 65532. A root-owned tmpfs is not writable, so the scratch
+# mount names that uid. Mode 0755 keeps it off the world-writable default.
+SCRATCH_TMPFS = (
+    "/scratch:rw,nosuid,nodev,noexec,size=128m,uid=65532,gid=65532,mode=0755"
+)
+_SENSITIVE_ROOTS = ("/home", "/root", "/var/lib/edi-evaluator")
 _FORBIDDEN_KEYS = frozenset(
     {
         "cap_add",
@@ -122,10 +135,44 @@ def build_spec(
     )
 
 
+def docker_prefix() -> tuple[str, ...]:
+    """Prefer the rootless user socket. A missing socket fails closed."""
+    override = os.environ.get("EDI_DOCKER_HOST", "").strip()
+    if override != "":
+        return ("docker", "--host", override)
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if runtime == "":
+        runtime = f"/run/user/{os.getuid()}"
+    socket = Path(runtime) / "docker.sock"
+    if socket.is_socket():
+        return ("docker", "--host", f"unix://{socket}")
+    raise DomainError(
+        DomainErrorCode.invalid_permission,
+        "rootless docker socket is absent",
+    )
+
+
 def argv(
-    spec: JobSpec, *, docker: tuple[str, ...] = ("docker",), name: str = "edi-job"
+    spec: JobSpec,
+    *,
+    docker: tuple[str, ...] = ("docker",),
+    name: str = "edi-job",
+    stage: Path | None = None,
 ) -> list[str]:
     """Return the detached docker argv. The command is the fixed launch script."""
+    if stage is None:
+        input_mount = ["--tmpfs", "/input:ro,nosuid,nodev,noexec,size=64m"]
+    else:
+        if stage.is_symlink() or not stage.is_dir():
+            raise DomainError(
+                DomainErrorCode.invalid_permission,
+                "stage directory is invalid",
+            )
+        source = stage.resolve()
+        input_mount = [
+            "--mount",
+            f"type=bind,source={source},target=/input,readonly,nosuid,nodev",
+        ]
     return [
         *docker,
         "run",
@@ -154,10 +201,9 @@ def argv(
         f"{spec.memory_mib}m",
         "--cpus",
         str(spec.cpus),
+        *input_mount,
         "--tmpfs",
-        "/input:ro,nosuid,nodev,noexec,size=64m",
-        "--tmpfs",
-        "/scratch:rw,nosuid,nodev,noexec,size=128m",
+        SCRATCH_TMPFS,
         "--log-driver",
         "none",
         spec.image_digest,
@@ -170,15 +216,75 @@ def job_name() -> str:
     return "edi-" + uuid4().hex
 
 
+def ready_argv(name: str, *, docker: tuple[str, ...] = ("docker",)) -> list[str]:
+    """Wait until /scratch/ready exists. Export happens only after this returns."""
+    return [
+        *docker,
+        "exec",
+        _checked_name(name),
+        "python3",
+        "-I",
+        "-c",
+        READY_SCRIPT,
+    ]
+
+
 def cgroup_argv(name: str, *, docker: tuple[str, ...] = ("docker",)) -> list[str]:
-    """Read memory and pid counters. The name is the host-chosen job name."""
-    return [*docker, "exec", _checked_name(name), "python3", "-I", "-c", CGROUP_SCRIPT]
+    """Ask the engine for the job pid. Counters are read from the host cgroup."""
+    return [
+        *docker,
+        "inspect",
+        "-f",
+        "{{.State.Pid}}",
+        _checked_name(name),
+    ]
+
+
+def host_cgroup_usage(pid: int) -> str:
+    """Read memory and pid counters from the host. The job is not entered."""
+    if pid <= 0:
+        raise DomainError(DomainErrorCode.invalid_permission, "usage is unknown")
+    cgroup = Path(f"/proc/{pid}/cgroup")
+    try:
+        text = cgroup.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise DomainError(
+            DomainErrorCode.invalid_permission, "usage is unknown"
+        ) from exc
+    relative = ""
+    for line in text.splitlines():
+        if ":memory:" in line:
+            relative = line.split(":memory:", 1)[1]
+            break
+        if line.startswith("0::"):
+            relative = line.removeprefix("0::")
+            break
+    if relative == "" or ".." in relative:
+        raise DomainError(DomainErrorCode.invalid_permission, "usage is unknown")
+    root = Path("/sys/fs/cgroup") / relative.lstrip("/")
+    try:
+        memory = (root / "memory.current").read_text(encoding="utf-8").strip()
+        pids = (root / "pids.current").read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise DomainError(
+            DomainErrorCode.invalid_permission, "usage is unknown"
+        ) from exc
+    if not memory.isdigit() or not pids.isdigit() or memory == "0" or pids == "0":
+        raise DomainError(DomainErrorCode.invalid_permission, "usage is unknown")
+    return f"memory:{memory};pids:{pids}"
 
 
 def copy_argv(name: str, *, docker: tuple[str, ...] = ("docker",)) -> list[str]:
-    """Export result.json while the container is still alive."""
-    checked = _checked_name(name)
-    return [*docker, "cp", f"{checked}:/scratch/result.json", "-"]
+    """Read result.json from the scratch tmpfs while the container is alive."""
+    return [
+        *docker,
+        "exec",
+        _checked_name(name),
+        "python3",
+        "-I",
+        "-c",
+        RESULT_EXPORT_SCRIPT,
+    ]
 
 
 def remove_argv(name: str, *, docker: tuple[str, ...] = ("docker",)) -> list[str]:
@@ -193,6 +299,29 @@ def _checked_name(name: str) -> str:
             "job name is not host-chosen",
         )
     return name
+
+
+def host_mount_exposed(mounts: str) -> bool:
+    """True when a mount source or target is a host home, vault, or engine socket.
+
+    Overlay lowerdir paths sit in the option field. They name the image
+    snapshot store, not a mounted home directory, so they are not a hit.
+    """
+    for line in mounts.splitlines():
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        source = fields[0].replace("\\040", " ")
+        target = fields[1].replace("\\040", " ")
+        if _sensitive_path(source) or _sensitive_path(target):
+            return True
+    return False
+
+
+def _sensitive_path(path: str) -> bool:
+    if "docker.sock" in path:
+        return True
+    return any(path == root or path.startswith(root + "/") for root in _SENSITIVE_ROOTS)
 
 
 def refuse_overrides(payload: Mapping[str, object]) -> None:

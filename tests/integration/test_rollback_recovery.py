@@ -14,10 +14,10 @@ from edi.application.promotion import (
 from edi.application.registry import seal_package
 from edi.application.rollback import USER_FILE_WARNING, rollback
 from edi.application.state import TrustedState, open_state
-from edi.domain.transitions import transition_skill_version
 from edi.evaluation.verdict import judge
 from edi.persistence.sqlite.store import active_version_id
 from edi.skills.bundle import validate_package
+from tests.unit.report_samples import awaiting
 from tests.unit.skill_samples import IMAGE_DIGEST, load_members, offline_image, pack
 from tests.unit.test_verdict import _cases, _security
 
@@ -86,8 +86,6 @@ def _install(
 ) -> tuple[str, str]:
     package = validate_package(pack(members), offline_image())
     digest = seal_package(state.connection, store, package, version_id, NOW)
-    _record(state, version_id, "packaged", "evaluated_pass", "evaluator")
-    _record(state, version_id, "evaluated_pass", "awaiting_approval", "application")
     report = judge(
         candidate_digest=digest,
         baseline="unsupported",
@@ -102,6 +100,7 @@ def _install(
         metric="correctness",
         mode="new_capability",
     )
+    awaiting(state, store, package.contract.manifest.skill_id, version_id, report, NOW)
     approval = grant_approval(
         state,
         kind="promotion",
@@ -112,6 +111,7 @@ def _install(
         permission_digest=capability_digest(package.contract.manifest),
         expires_at=LATER,
         actor="operator",
+        now=NOW,
     )
     promote(
         state,
@@ -119,18 +119,6 @@ def _install(
         approval_id=approval.id,
         skill_id=package.contract.manifest.skill_id,
         version_id=version_id,
-        report=report,
         now=NOW,
     )
     return package.contract.manifest.skill_id, digest
-
-
-def _record(
-    state: TrustedState, version_id: str, current: str, target: str, actor: str
-) -> None:
-    status = transition_skill_version(current, target, actor)
-    cursor = state.connection.execute(
-        "UPDATE skill_versions SET status = ? WHERE id = ? AND status = ?",
-        (status.value, version_id, current),
-    )
-    assert cursor.rowcount == 1

@@ -208,7 +208,9 @@ def activate(
 ) -> None:
     """Verify sealed bytes, approval, and skill ownership, then commit.
 
-    This spike checks the approval object. It does not store or consume it.
+    This P0-06 spike proof checks the approval object. It does not store or
+    consume it, so no production module may call it. Promotion goes through
+    ``application.promotion.promote``.
     """
     skill_id = parse_skill_id(skill_id)
     version_id = parse_entity_id(version_id)

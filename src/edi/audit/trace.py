@@ -22,6 +22,7 @@ _MODEL = (
 )
 _DECISION = {
     "model.call": "usage_status",
+    "model.stopped": "reason",
     "task.created": "status",
     "task.interrupted": "to",
     "task.outcome": "status",
@@ -92,6 +93,7 @@ def project_trace(
     classification = "none"
     authorizes = False
     denial = ""
+    stopped = ""
     fallback = ""
     steps: list[StepView] = []
     calls: list[ModelView] = []
@@ -102,6 +104,8 @@ def project_trace(
             authorizes = copied.get("authorizes_skill") is True
         elif event.action == "workspace.denied":
             denial = _text(copied, "reason", "")
+        elif event.action == "model.stopped":
+            stopped = _text(copied, "reason", "")
         elif event.action == "task.step":
             decision = _text(copied, "decision", "")
             if decision != "ok":
@@ -126,7 +130,7 @@ def project_trace(
                 )
             )
     if denial == "":
-        denial = fallback
+        denial = stopped or fallback
     return TaskTrace(
         instance_id,
         task_id,
@@ -207,6 +211,12 @@ def _allowed(action: str) -> frozenset[str]:
         return frozenset({"authorizes_skill", "classification", "status"})
     if action == "workspace.denied":
         return frozenset({"reason"})
+    if action == "model.stopped":
+        return frozenset({"reason", "sends"})
+    if action in {"workspace.grant", "workspace.revoke"}:
+        return frozenset({"actions", "scope"})
+    if action == "skill.run":
+        return frozenset({"digest", "outcome", "version_id"})
     if action in {"task.status", "task.interrupted"}:
         return frozenset({"from", "to"})
     if action == "task.created":

@@ -1,7 +1,8 @@
 """Host registry use cases.
 
 CLI handlers, skill source, and model output do not call these functions.
-``store.activate`` remains the spike pointer update and does not consume a stored approval.
+This module never moves the active pointer. Only ``promotion.promote`` and
+``rollback.rollback`` do.
 """
 
 from __future__ import annotations
@@ -11,14 +12,9 @@ from datetime import datetime
 from pathlib import Path
 
 from edi.domain.errors import DomainError, DomainErrorCode
-from edi.domain.models import Approval, EvaluationReport
 from edi.domain.transitions import SkillVersionState
 from edi.persistence.sqlite.repositories import RegisteredVersion, SkillRepository
-from edi.persistence.sqlite.store import (
-    activate,
-    store_bundle,
-    transaction,
-)
+from edi.persistence.sqlite.store import store_bundle, transaction
 from edi.skills.bundle import ValidatedPackage, canonical_package
 
 _ENABLE_ACTORS = frozenset({"application", "operator"})
@@ -92,26 +88,3 @@ def set_enabled(
         )
     with transaction(connection):
         SkillRepository().set_disabled(connection, skill_id, not enabled)
-
-
-def activate_version(
-    connection: sqlite3.Connection,
-    store: Path,
-    skill_id: str,
-    version_id: str,
-    digest: str,
-    report: EvaluationReport,
-    approval: Approval,
-    now: datetime,
-    actor: str,
-) -> None:
-    """Move the active pointer when the actor is the operator.
-
-    The store checks the PASS report and the approval again.
-    """
-    if actor != "operator":
-        raise DomainError(
-            DomainErrorCode.invalid_transition,
-            "actor cannot apply a transition",
-        )
-    activate(connection, store, skill_id, version_id, digest, report, approval, now)

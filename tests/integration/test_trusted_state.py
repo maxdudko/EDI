@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +39,8 @@ from edi.persistence.sqlite.store import (
     applied_migrations,
     apply_migrations,
     open_connection,
+    read_bundle,
+    store_bundle,
     transaction,
 )
 
@@ -58,6 +61,7 @@ def test_fresh_install_reports_applied_migrations(tmp_path: Path) -> None:
         "0004_skill_registry.sql",
         "0005_memory.sql",
         "0006_approvals.sql",
+        "0007_evaluation_reports.sql",
     )
     assert state.connection.execute("PRAGMA journal_mode").fetchone() == ("delete",)
     apply_migrations(state.connection, MIGRATIONS)
@@ -68,6 +72,7 @@ def test_fresh_install_reports_applied_migrations(tmp_path: Path) -> None:
         "0004_skill_registry.sql",
         "0005_memory.sql",
         "0006_approvals.sql",
+        "0007_evaluation_reports.sql",
     )
     state.close()
 
@@ -89,6 +94,7 @@ def test_upgrade_from_activation_keeps_the_skill_row(tmp_path: Path) -> None:
         "0004_skill_registry.sql",
         "0005_memory.sql",
         "0006_approvals.sql",
+        "0007_evaluation_reports.sql",
     )
     assert connection.execute("SELECT id FROM skills").fetchone() == ("log-parser",)
     connection.close()
@@ -260,7 +266,7 @@ def test_restore_keeps_identity_and_audit(tmp_path: Path) -> None:
     backup = tmp_path / "backup"
     backup_state(state, backup)
     names = sorted(path.name for path in backup.iterdir())
-    assert names == ["identity.json", "state.sqlite3"]
+    assert names == ["artifacts", "identity.json", "state.sqlite3"]
     assert FIXTURE not in (backup / "identity.json").read_text(encoding="utf-8")
     state.close()
 
@@ -273,6 +279,47 @@ def test_restore_keeps_identity_and_audit(tmp_path: Path) -> None:
     assert events[0].task_id == task.id
     assert FIXTURE not in events[0].evidence
     connection.close()
+
+
+def test_backup_restores_sealed_bundles_and_reopens(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    config_dir = tmp_path / "config"
+    state = open_state(state_dir, config_dir, MIGRATIONS, now=NOW)
+    data = b'{"bundle":"sealed"}'
+    digest = hashlib.sha256(data).hexdigest()
+    store_bundle(state_dir / "artifacts", data, digest)
+    (state_dir / "artifacts" / f".{digest}.edi-partial").write_bytes(b"partial")
+    task = _save(state, "backup request")
+    backup = tmp_path / "backup"
+    backup_state(state, backup)
+    state.close()
+    assert sorted(p.name for p in (backup / "artifacts").iterdir()) == [digest]
+
+    restored_dir = tmp_path / "restored"
+    restore_state(backup, restored_dir).close()
+    assert read_bundle(restored_dir / "artifacts", digest) == data
+    reopened = open_state(restored_dir, config_dir, MIGRATIONS, now=LATER)
+    try:
+        assert reopened.identity.id == task.edi_instance_id
+        assert load_task(reopened, task.id).task.status is TaskStatus.interrupted
+    finally:
+        reopened.close()
+
+
+def test_backup_refuses_a_corrupt_bundle(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    state = open_state(state_dir, tmp_path / "config", MIGRATIONS, now=NOW)
+    data = b'{"bundle":"sealed"}'
+    digest = hashlib.sha256(data).hexdigest()
+    store_bundle(state_dir / "artifacts", data, digest)
+    path = state_dir / "artifacts" / digest
+    path.chmod(0o600)
+    path.write_bytes(b'{"bundle":"changed"}')
+    try:
+        with pytest.raises(PersistenceError):
+            backup_state(state, tmp_path / "backup")
+    finally:
+        state.close()
 
 
 def _open(tmp_path: Path) -> TrustedState:

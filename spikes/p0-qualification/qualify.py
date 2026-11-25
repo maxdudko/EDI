@@ -17,7 +17,8 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from edi.security.bounded import capture, validate_result_archive
+from edi.security.bounded import ProcessResult, capture, validate_result_bytes
+from edi.security.job import RESULT_EXPORT_SCRIPT, SCRATCH_TMPFS, host_mount_exposed
 from edi.security.qualification import CONTROLS, Binding, Check, Qualification, digest
 
 CAPS = {
@@ -126,7 +127,7 @@ class Runner:
             "--tmpfs",
             "/input:ro,nosuid,nodev,noexec,size=64m",
             "--tmpfs",
-            "/scratch:rw,nosuid,nodev,noexec,size=128m",
+            SCRATCH_TMPFS,
             "--log-driver",
             "none",
         ]
@@ -155,7 +156,7 @@ class Runner:
                 # expose their tmpfs contents. This fixed probe leaves a readiness marker.
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise RuntimeError("result_probe_timeout")
+                    return ProcessResult(1, b"", "result_probe_timeout")
                 ready = capture(
                     [
                         *self.docker,
@@ -169,20 +170,28 @@ class Runner:
                     seconds=remaining,
                 )
                 if ready.returncode != 0 or ready.reason != "completed":
-                    raise RuntimeError("result_probe_not_ready")
+                    return ProcessResult(1, b"", "result_probe_not_ready")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise RuntimeError("result_probe_timeout")
+                    return ProcessResult(1, b"", "result_probe_timeout")
                 exported = capture(
-                    [*self.docker, "cp", name + ":/scratch/result.json", "-"],
+                    [
+                        *self.docker,
+                        "exec",
+                        name,
+                        "python3",
+                        "-I",
+                        "-c",
+                        RESULT_EXPORT_SCRIPT,
+                    ],
                     seconds=remaining,
-                    limit=CAPS["result"] + 10240,
+                    limit=CAPS["result"] + 1,
                 )
                 if exported.reason == "output_limit":
                     self.result_rejected = True
                 elif exported.reason == "completed" and exported.returncode == 0:
                     try:
-                        validate_result_archive(exported.output)
+                        validate_result_bytes(exported.output, limit=CAPS["result"])
                     except ValueError:
                         self.result_rejected = True
             return result
@@ -353,13 +362,9 @@ class Runner:
                 and facts["lsm"] == self.args.apparmor + " (enforce)",
                 "kernel_controls",
             )
-            mounts = facts["mounts"]
             self.record(
                 "mounts",
-                not any(
-                    token in mounts
-                    for token in ("/home/", "/var/lib/edi-evaluator", "docker.sock")
-                ),
+                not host_mount_exposed(facts["mounts"]),
                 "mount_inventory",
             )
             cpu = list(map(int, facts["cpu"].split()))
@@ -458,7 +463,16 @@ class Runner:
                 created_at=datetime.now(UTC), binding=self.binding, checks=self.checks
             )
             (self.output / "report.json").write_text(report.model_dump_json(indent=2))
-            print("QUALIFIED" if report.qualified else "BLOCKED")
+            if report.qualified:
+                print("QUALIFIED")
+            else:
+                failed = [
+                    f"{name}={check.status}:{check.reason}"
+                    for name, check in sorted(report.checks.items())
+                    if check.status != "PASS"
+                ]
+                print("BLOCKED")
+                print("failed: " + ",".join(failed))
         return 0 if report.qualified else 1
 
     def network(self):

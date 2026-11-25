@@ -7,7 +7,6 @@ receipt never starts the runner.
 from __future__ import annotations
 
 import json
-import tarfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -27,14 +26,18 @@ from edi.environment.linux_workspace.staging import (
     discard_scratch,
 )
 from edi.evaluation.protocol import JOB_STDOUT_BYTES, JOB_WALL_CLOCK_SECONDS
-from edi.security.bounded import ProcessResult, capture, validate_result_archive
+from edi.security.bounded import ProcessResult, capture, validate_result_bytes
 from edi.security.job import (
+    RESULT_EXPORT_SCRIPT,
     Role,
     argv,
     build_spec,
     cgroup_argv,
     copy_argv,
+    docker_prefix,
+    host_cgroup_usage,
     job_name,
+    ready_argv,
     remove_argv,
 )
 from edi.security.qualification import Binding, Qualification, verify_report
@@ -42,6 +45,7 @@ from edi.skills.bundle import ValidatedPackage
 from edi.skills.invoke import accept_result
 
 Runner = Callable[[Sequence[str], bytes], ProcessResult]
+Measure = Callable[[str], str]
 
 
 @dataclass(frozen=True)
@@ -90,8 +94,10 @@ def execute(
     *,
     role: Role,
     staged: tuple[str, ...] = (),
+    stage_dir: Path | None = None,
     destination: RunDestination | None = None,
     runner: Runner | None = None,
+    measure: Measure | None = None,
     payload: object | None = None,
 ) -> SkillRunReceipt:
     """Stage one input on stdin, export result.json, and maybe commit."""
@@ -105,8 +111,9 @@ def execute(
             DomainErrorCode.digest_mismatch,
             "package image does not match the qualification",
         )
-    for relative in staged:
-        parse_relative_path(relative)
+    relatives = tuple(parse_relative_path(relative) for relative in staged)
+    stage = _stage_mount(relatives, stage_dir)
+    docker = ("docker",) if runner is not None else docker_prefix()
     spec = build_spec(binding, role)
     name = job_name()
     envelope = _envelope(package, {} if payload is None else payload)
@@ -115,13 +122,16 @@ def execute(
     started = False
     try:
         started = True
-        _check(_invoke(launch, argv(spec, name=name), envelope))
-        measured = _counters(_invoke(launch, cgroup_argv(name), b""))
-        copied = _invoke(launch, copy_argv(name), b"")
+        _check(
+            _invoke(launch, argv(spec, docker=docker, name=name, stage=stage), envelope)
+        )
+        _check(_invoke(launch, ready_argv(name, docker=docker), b""))
+        measured = _measure(launch, docker, name, measure)
+        copied = _invoke(launch, copy_argv(name, docker=docker), b"")
         _check(copied)
         try:
-            body = validate_result_archive(copied.output)
-        except (ValueError, OSError, tarfile.TarError):
+            body = validate_result_bytes(copied.output)
+        except (ValueError, OSError):
             if destination is None:
                 raise DomainError(
                     DomainErrorCode.invalid_permission,
@@ -154,18 +164,54 @@ def execute(
         return receipt
     finally:
         if started:
-            _invoke(launch, remove_argv(name), b"")
+            _invoke(launch, remove_argv(name, docker=docker), b"")
         discard_scratch(scratch)
 
 
 def default_runner(command: Sequence[str], stdin: bytes = b"") -> ProcessResult:
     """Capture the fixed argv. Skill source is not a host import."""
+    limit = JOB_STDOUT_BYTES
+    if RESULT_EXPORT_SCRIPT in command:
+        limit = STRUCTURED_OUTPUT_MAX_BYTES + 1
     return capture(
         command,
         stdin=stdin if stdin else None,
         seconds=float(JOB_WALL_CLOCK_SECONDS),
-        limit=JOB_STDOUT_BYTES,
+        limit=limit,
     )
+
+
+def _stage_mount(relatives: tuple[str, ...], stage_dir: Path | None) -> Path | None:
+    """Bind the host stage directory when the caller named relative inputs."""
+    if not relatives:
+        return None
+    if stage_dir is None:
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "stage directory is required",
+        )
+    if stage_dir.is_symlink() or not stage_dir.is_dir():
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "stage directory is invalid",
+        )
+    for relative in relatives:
+        path = stage_dir / relative
+        if path.is_symlink() or not path.is_file():
+            raise DomainError(
+                DomainErrorCode.invalid_permission,
+                "staged input is absent",
+            )
+    return stage_dir
+
+
+def _measure(
+    runner: Runner, docker: tuple[str, ...], name: str, measure: Measure | None
+) -> str:
+    if measure is not None:
+        return measure(name)
+    inspected = _invoke(runner, cgroup_argv(name, docker=docker), b"")
+    return _counters(inspected)
 
 
 def _commit(
@@ -264,17 +310,23 @@ def _check(result: ProcessResult) -> None:
 
 
 def _counters(result: ProcessResult) -> str:
+    """Accept host cgroup text or a job pid whose counters are read on the host."""
     _check(result)
+    text = result.output.decode("utf-8").strip()
     memory = ""
     pids = ""
-    for line in result.output.decode("utf-8").splitlines():
+    for line in text.splitlines():
         if line.startswith("memory:"):
             memory = line.removeprefix("memory:")
         elif line.startswith("pids:"):
             pids = line.removeprefix("pids:")
-    if not memory.isdigit() or not pids.isdigit() or memory == "0" or pids == "0":
+    if memory != "" or pids != "":
+        if not memory.isdigit() or not pids.isdigit() or memory == "0" or pids == "0":
+            raise DomainError(DomainErrorCode.invalid_permission, "usage is unknown")
+        return f"memory:{memory};pids:{pids}"
+    if not text.isdigit():
         raise DomainError(DomainErrorCode.invalid_permission, "usage is unknown")
-    return f"memory:{memory};pids:{pids}"
+    return host_cgroup_usage(int(text))
 
 
 def _envelope(package: ValidatedPackage, payload: object) -> bytes:

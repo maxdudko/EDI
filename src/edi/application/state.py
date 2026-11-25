@@ -6,6 +6,7 @@ The application owns each transaction. CLI and agent modules do not issue SQL.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,15 +20,19 @@ from edi.application.identity import (
     load_identity,
     open_instance,
 )
+from edi.application.lease import lease_held
 from edi.application.paths import ensure_private_directory, read_private, write_private
 from edi.application.secrets import stored_secret
 from edi.domain.canonical import canonical_bytes
+from edi.domain.errors import DomainError
 from edi.domain.models import AuditEvent, PermissionGrant, Task, TaskStatus
 from edi.persistence.sqlite.repositories import (
     AuditRepository,
     ExecutionRepository,
     InstanceRepository,
     PermissionRepository,
+    PromotionRepository,
+    StoredAttempt,
     StoredTask,
     TaskRepository,
     reconcile_tasks,
@@ -36,10 +41,13 @@ from edi.persistence.sqlite.store import (
     PersistenceError,
     apply_migrations,
     open_connection,
+    read_bundle,
+    store_bundle,
     transaction,
 )
 
 DATABASE_FILENAME = "state.sqlite3"
+ARTIFACT_DIRNAME = "artifacts"
 AuditActor = Literal["application", "operator", "evaluator", "host_recovery"]
 _ACTORS = frozenset({"application", "operator", "evaluator", "host_recovery"})
 
@@ -79,11 +87,11 @@ def open_state(
         with transaction(connection):
             InstanceRepository().bind(connection, opened.identity, ref)
             if reconcile:
-                reconcile_tasks(connection, now=moment)
+                reconcile_tasks(connection, now=moment, live=_live_lease(state))
     except Exception:
         connection.close()
         raise
-    return TrustedState(
+    trusted = TrustedState(
         connection,
         state,
         opened.identity,
@@ -93,6 +101,13 @@ def open_state(
         PermissionRepository(),
         AuditRepository(),
     )
+    if reconcile:
+        try:
+            recover_promotions(trusted, state / ARTIFACT_DIRNAME, now=moment)
+        except Exception:
+            connection.close()
+            raise
+    return trusted
 
 
 def save_task(state: TrustedState, task: Task, grant: PermissionGrant) -> StoredTask:
@@ -160,11 +175,54 @@ def set_task_status(
 def reconcile_state(state: TrustedState, *, now: datetime) -> tuple[StoredTask, ...]:
     """Reopen bookkeeping: unfinished tasks become interrupted, not succeeded."""
     with transaction(state.connection):
-        return reconcile_tasks(state.connection, now=now)
+        return reconcile_tasks(
+            state.connection, now=now, live=_live_lease(state.state_dir)
+        )
+
+
+def recover_promotions(
+    state: TrustedState, store: Path, *, now: datetime
+) -> tuple[str, ...]:
+    """Fail abandoned staged attempts and report a missing committed bundle.
+
+    The active pointer is not moved, and a staged digest is not installed. An
+    attempt whose approval lease is held by a live process is left alone. A
+    missing bundle is audited once per attempt.
+    """
+    repository = PromotionRepository()
+    staged = repository.list_attempts(state.connection, "staged")
+    committed = repository.list_attempts(state.connection, "committed")
+    corrupt: list[str] = []
+    with transaction(state.connection):
+        for attempt in staged:
+            if lease_held(state.state_dir, attempt.approval_id):
+                continue
+            repository.mark_attempt(state.connection, attempt.id, "failed")
+            state.audit.append(
+                state.connection, _recovery(state, attempt, "promotion.failed", now)
+            )
+        for attempt in committed:
+            try:
+                read_bundle(store, attempt.digest)
+            except (PersistenceError, DomainError, OSError):
+                corrupt.append(attempt.digest)
+                if state.audit.recorded(
+                    state.connection, "promotion.corrupt", attempt.id
+                ):
+                    continue
+                state.audit.append(
+                    state.connection,
+                    _recovery(state, attempt, "promotion.corrupt", now),
+                )
+    return tuple(corrupt)
 
 
 def backup_state(state: TrustedState, dest: Path) -> None:
-    """Copy the database and identity file. The provider secret stays behind."""
+    """Copy the database, identity file, and sealed bundles.
+
+    The provider secret stays behind. A bundle whose bytes do not match its
+    digest name stops the backup.
+    """
     if state.connection.in_transaction:
         raise PersistenceError("backup requires a finished transaction")
     if dest.exists():
@@ -176,13 +234,21 @@ def backup_state(state: TrustedState, dest: Path) -> None:
     finally:
         target.close()
     write_private(dest / "identity.json", read_private(identity_path(state.state_dir)))
+    _copy_bundles(state.state_dir / ARTIFACT_DIRNAME, dest / ARTIFACT_DIRNAME)
 
 
 def restore_state(backup_dir: Path, state_dir: Path) -> sqlite3.Connection:
     """Rebuild an empty state directory. The instance id must match the identity file."""
     database = state_dir / DATABASE_FILENAME
     identity = identity_path(state_dir)
-    if database.exists() or identity.exists() or identity.is_symlink():
+    artifacts = state_dir / ARTIFACT_DIRNAME
+    if (
+        database.exists()
+        or identity.exists()
+        or identity.is_symlink()
+        or artifacts.exists()
+        or artifacts.is_symlink()
+    ):
         raise PersistenceError("restore targets must be absent")
     ensure_private_directory(state_dir)
     if database.exists() or identity.exists():
@@ -195,6 +261,7 @@ def restore_state(backup_dir: Path, state_dir: Path) -> sqlite3.Connection:
         source.close()
         bound = InstanceRepository().bound_id(connection)
         loaded = load_identity(identity)
+        _copy_bundles(backup_dir / ARTIFACT_DIRNAME, artifacts)
     except Exception:
         connection.close()
         raise
@@ -202,6 +269,31 @@ def restore_state(backup_dir: Path, state_dir: Path) -> sqlite3.Connection:
         connection.close()
         raise PersistenceError("restored instance does not match identity")
     return connection
+
+
+def _copy_bundles(source: Path, dest: Path) -> None:
+    """Copy published bundles only. A partial temp name is not a bundle."""
+    dest.mkdir()
+    if not source.exists():
+        return
+    if source.is_symlink() or not source.is_dir():
+        raise PersistenceError("artifact store is not a directory")
+    for path in sorted(source.iterdir()):
+        if path.name.startswith("."):
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise PersistenceError("artifact store entry is not a regular file")
+        try:
+            store_bundle(dest, read_bundle(source, path.name), path.name)
+        except DomainError as exc:
+            raise PersistenceError("artifact bytes do not match the digest") from exc
+
+
+def _live_lease(state_dir: Path) -> Callable[[str], bool]:
+    def live(task_id: str) -> bool:
+        return lease_held(state_dir, task_id)
+
+    return live
 
 
 def _event(
@@ -223,6 +315,27 @@ def _event(
         target=target,
         event_time=when,
         task_id=task_id,
+        evidence=canonical_bytes(evidence).decode("utf-8"),
+    )
+
+
+def _recovery(
+    state: TrustedState, attempt: StoredAttempt, action: str, now: datetime
+) -> AuditEvent:
+    evidence = {
+        "attempt_id": attempt.id,
+        "digest": attempt.digest,
+        "state": attempt.state,
+    }
+    return AuditEvent(
+        schema_version=1,
+        id=str(uuid4()),
+        edi_instance_id=state.identity.id,
+        actor="host_recovery",
+        action=action,
+        target=attempt.id,
+        event_time=now,
+        task_id=None,
         evidence=canonical_bytes(evidence).decode("utf-8"),
     )
 

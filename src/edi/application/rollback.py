@@ -12,11 +12,12 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-from edi.application.promotion import capability_digest
+from edi.application.promotion import capability_digest, domain_pass
+from edi.application.reports import load_report
 from edi.application.state import TrustedState
 from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError, DomainErrorCode
-from edi.domain.models import AuditEvent, EvaluationReport, SkillManifest, Verdict
+from edi.domain.models import AuditEvent, SkillManifest
 from edi.domain.transitions import SkillVersionState, transition_skill_version
 from edi.persistence.sqlite.repositories import PromotionRepository, StoredAttempt
 from edi.persistence.sqlite.store import (
@@ -86,6 +87,7 @@ def qualify_rollback(
         ("bundle", "pass"),
         ("permission", permission),
         ("image", image),
+        ("report", _stored_pass(state, approval.report_digest, digest)),
     )
     return _report(digest, checks)
 
@@ -134,16 +136,7 @@ def rollback(
             DomainErrorCode.ineligible_promotion,
             "rollback target is not eligible",
         )
-    domain_report = EvaluationReport(
-        schema_version=1,
-        id=approval.run_id,
-        run_id=approval.run_id,
-        candidate_digest=digest,
-        baseline="unsupported",
-        protocol_digest=approval.protocol_digest,
-        image_digest=image_digest,
-        verdict=Verdict.PASS,
-    )
+    domain_report = domain_pass(load_report(state, approval.report_digest).report)
     transition_skill_version(
         current_status, SkillVersionState.inactive, "host_recovery"
     )
@@ -168,6 +161,17 @@ def rollback(
         )
         state.audit.append(state.connection, event)
     return report
+
+
+def _stored_pass(state: TrustedState, report_digest: str, digest: str) -> str:
+    try:
+        stored = load_report(state, report_digest)
+    except (PersistenceError, DomainError):
+        return "missing"
+    report = stored.report
+    if report.verdict != "PASS" or report.candidate_digest != digest:
+        return "mismatch"
+    return "pass"
 
 
 def _committed(state: TrustedState, skill_id: str, digest: str) -> StoredAttempt | None:

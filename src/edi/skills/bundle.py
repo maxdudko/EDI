@@ -9,6 +9,7 @@ import ast
 import base64
 import hashlib
 import io
+import json
 import re
 import sys
 import tarfile
@@ -67,6 +68,43 @@ def validate_package(archive: bytes, image: ReviewedImage) -> ValidatedPackage:
         contract=contract,
         members=tuple(sorted(members.items())),
         digest=content_digest(members),
+        image_digest=image.image_digest,
+    )
+
+
+def open_sealed(data: bytes, image: ReviewedImage) -> ValidatedPackage:
+    """Rebuild a package from its sealed bytes and repeat every source check."""
+    try:
+        parsed = json.loads(data)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise DomainError(
+            DomainErrorCode.digest_mismatch, "sealed package is unreadable"
+        ) from exc
+    entries = parsed.get("members") if isinstance(parsed, dict) else None
+    if not isinstance(entries, list):
+        _refuse("sealed package has no members")
+    members: dict[str, bytes] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            _refuse("sealed package member is malformed")
+        path, body = entry.get("path"), entry.get("body")
+        if not isinstance(path, str) or not isinstance(body, str):
+            _refuse("sealed package member is malformed")
+        members[parse_relative_path(path)] = base64.b64decode(body, validate=True)
+    sealed, digest = canonical_package(members)
+    if sealed != data:
+        raise DomainError(
+            DomainErrorCode.digest_mismatch,
+            "sealed package bytes are not canonical",
+        )
+    _reject_text(members)
+    contract = assemble_contract(members)
+    _match_image(contract.lock, image)
+    _reject_imports(members, contract.lock)
+    return ValidatedPackage(
+        contract=contract,
+        members=tuple(sorted(members.items())),
+        digest=digest,
         image_digest=image.image_digest,
     )
 

@@ -62,6 +62,7 @@ def test_connection_pragmas_and_migration_apply_once(tmp_path: Path) -> None:
         "0004_skill_registry.sql",
         "0005_memory.sql",
         "0006_approvals.sql",
+        "0007_evaluation_reports.sql",
     )
     apply_migrations(connection, MIGRATIONS)
     assert applied_migrations(connection) == (
@@ -71,6 +72,7 @@ def test_connection_pragmas_and_migration_apply_once(tmp_path: Path) -> None:
         "0004_skill_registry.sql",
         "0005_memory.sql",
         "0006_approvals.sql",
+        "0007_evaluation_reports.sql",
     )
 
     reopened = open_connection(database)

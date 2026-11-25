@@ -1,7 +1,7 @@
 # EDI v0.1 — Architecture Design Pack
 
 **Date:** 2026-11-10  
-**State:** Gate 0 is **confirmed** in [`docs/gate-0.md`](docs/gate-0.md). Spec Phase 0, the document gate, is closed. ADR-0001…0008 accept that intent; their implementation profiles stay **proposed**. Local CLI, workspace, model-gateway, and agent-runtime code is in the tree. Sandbox qualification, provider selection, and official evaluation have not passed. Phase 0 and Phase 1 exit gates stay open.
+**State:** Gate 0 is **confirmed** in [`docs/gate-0.md`](docs/gate-0.md). Spec Phase 0, the document gate, is closed. ADR-0001…0008 accept that intent; their implementation profiles stay **proposed**. Local CLI, workspace, model-gateway, agent-runtime, skill registry, evaluator, and promotion code is in the tree. The pinned provider is `gpt-5.6-luna` ([spikes/p0-07/REPORT.md](spikes/p0-07/REPORT.md)); a live task transcript is in [spikes/p1-live/REPORT.md](spikes/p1-live/REPORT.md). Sandbox host qualification and Evaluation Readiness remain `NOT_READY`. Phase 0–2 exit gates stay open until a `QUALIFIED` report from [spikes/p0-qualification/run-qualify.sh](spikes/p0-qualification/run-qualify.sh).
 
 ## Read order
 
@@ -41,15 +41,15 @@ uv run edi audit TASK_ID
 | `edi identity` | Print the instance id and whether `provider.secret` is present, absent, or unreadable. |
 | `edi workspace grant PATH --read [--stage-input] [--commit-output] [--disclose] [--expires-at TIMESTAMP]` | Grant the typed relative directory. The scope is that path. `TIMESTAMP` is timezone-aware. An expiry at or before the command is refused and no grant row is written. |
 | `edi workspace list` | Print each grant id, scope, actions, and `active`, `revoked`, or `expired`. A grant with an expiry also prints `expires_at`. |
-| `edi workspace revoke GRANT_ID` | Revoke one grant. |
+| `edi workspace revoke GRANT_ID` | Revoke one grant. Grant and revoke each append an operator audit event. |
 | `edi task run REQUEST --grant GRANT_ID --file RELATIVE [--output RELATIVE]` | List the grant, then summarize that relative file. `--output` commits a host-written JSON count through the output protocol and requires `commit-output`. |
 | `edi task run … --cancel` | Stop before any tool runs. Status is `cancelled` and `records` is `none`. |
-| `edi task show TASK_ID` | Print status, classification, denial, usage, and the redacted request. |
+| `edi task show TASK_ID` | Print status, classification, denial, usage, and the redacted request. `denial` names a workspace refusal or, failing that, the reason a send was refused (`over_cap`, `missing_transport`, `unknown_price`, `unknown_usage`). |
 | `edi task list` | Print task history. |
-| `edi task cancel TASK_ID` | Cancel a task that is still `created`. An interrupted or finished task keeps its status. |
+| `edi task cancel TASK_ID` | Cancel a task that is `created` or `running`. A running task stops at its next host check. An interrupted or finished task keeps its status. |
 | `edi audit TASK_ID` | Print redacted audit decisions. `--json` emits `action` and `decision` for each event. |
 
-A grant path is relative to the working directory. An absolute path, a `..` path, or a symlink directory is refused and no grant row is written. There is no shell grant. `task run` needs a grant that includes `read` and `stage-input` when the file must be staged. On success the text includes `status: succeeded` and `records:` set to the number of JSON objects in the file. With `--output`, that text also includes the relative path and the digest of the committed file, whose body is the host count and `schema_version` 1. `succeeded` and `cancelled` exit 0. `failed` and `budget_exceeded` exit 1. With no model receipt the usage line is `usage: none`. `workspace`, `task`, and `audit` before `edi init` print `missing instance: run edi init` and do not create state. `edi doctor` reports the missing setup and exits 0. `edi identity` creates the instance.
+A grant path is relative to the working directory. An absolute path, a `..` path, or a symlink directory is refused and no grant row is written. There is no shell grant. `task run` needs a grant that includes `read` and `stage-input` when the file must be staged. On success the text includes `status: succeeded` and `records:` set to the number of JSON objects in the file. With `--output`, that text also includes the relative path and the digest of the committed file, whose body is the host count and `schema_version` 1. `succeeded` and `cancelled` exit 0. `failed` and `budget_exceeded` exit 1. With no model receipt the usage line is `usage: none`. Otherwise it totals every send, retries included, and reports `unknown` if any send had unknown usage. `workspace`, `task`, and `audit` before `edi init` print `missing instance: run edi init` and do not create state. `edi doctor` reports the missing setup and exits 0. `edi identity` creates the instance.
 
 ## Agent runtime
 
@@ -63,7 +63,9 @@ The registered tools are `workspace.list` and `structured.summarize`. A successf
 
 The observation code selects the failure class. A denial is `permission_denied` and does not authorize a skill. Bad arguments are `planning_failure`. A missing or unreadable file is `environment_failure`. A gap is `capability_gap` and a staged defect observation is `skill_defect`; those two set `authorizes_skill`. This runtime does not create a skill or an evolution row. Model prose that only names a class is `unknown` and does not authorize a skill.
 
-A task left `running` becomes `interrupted` the next time state is opened. The task id, grant, execution row, and audit rows remain. `edi task show` then prints `interrupted`.
+A run holds an exclusive lease file under `leases/` in the state directory from insert to outcome. Opening state, for example with `edi task show` during a run, leaves a leased task alone. A task left `running` or `created` without a live lease, such as after the process was killed, becomes `interrupted` the next time state is opened. The task id, grant, execution row, and audit rows remain. `edi task show` then prints `interrupted`. If the row stops being `running` during a run, the loop stops at its next host check and does not commit output.
+
+Every provider send is a `model.call` audit row, including retried 429s and timeouts and a transport exception (`transport_error`, usage `unknown`). A refused send is a `model.stopped` row with its reason. An exception that escapes the loop still records `failed` with `environment_failure`.
 
 [`record_model_step`](src/edi/application/model_gateway.py) records one injected model call on a running task. The task path uses the same gateway. A budget stop becomes `budget_exceeded`. A disclosure denial becomes `failed` with `permission_denied`. A schema, partial, malformed, empty, or model-mismatch result becomes `failed` with `environment_failure`. An ok result, including unknown token usage, leaves the task `running` until the host stops. A missing price or the refusing transport stops before a send. Unknown usage stays `unknown` and blocks the next call.
 
@@ -82,9 +84,8 @@ A task left `running` becomes `interrupted` the next time state is opened. The t
 
 ## Still open after Gate 0
 
-- Exact LLM provider and model, chosen in Plan Phase 0 against the caps in `docs/eval-plan.md` §7.
-- Sandbox engine, image digest, and qualification on a real Linux host.
-- Gold-fixture curation before any official run.
-- Implementation issue tickets, code-level ADR review, and Plan Phase 0 itself.
+- Sandbox engine qualification on the real Linux host (`QUALIFIED` from [spikes/p0-qualification/run-qualify.sh](spikes/p0-qualification/run-qualify.sh)); ADR-0003 stays proposed until then.
+- Evaluation Readiness vault assembly after that report ([spikes/p0-qualification/finalize_vault.py](spikes/p0-qualification/finalize_vault.py)); the private W1 v2 corpus is at `~/.local/share/edi-evaluator/corpus`.
+- Official candidate evaluation (Phase 3) remains blocked while readiness is `NOT_READY`.
 
-Numerical promotion thresholds, benchmark composition, the multiple-run policy, and VRCG accounting are baselined in `docs/eval-plan.md`. They are not open product decisions. A material change requires a new protocol version.
+Numerical promotion thresholds, benchmark composition, the multiple-run policy, and VRCG accounting are baselined in `docs/eval-plan.md`. They are not open product decisions. A material change requires a new protocol version. Eval-plan §12.2 (`v2` inventory revision for the first official W1 contract) is the recorded path for the disclosed in-repo fixtures.

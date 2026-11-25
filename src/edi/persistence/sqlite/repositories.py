@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
@@ -444,6 +445,19 @@ class AuditRepository:
                 event.evidence,
             ),
         )
+
+    def recorded(
+        self, connection: sqlite3.Connection, action: str, target: str
+    ) -> bool:
+        row = connection.execute(
+            """
+            SELECT 1 FROM audit_events
+            WHERE action = ? AND target = ?
+            LIMIT 1
+            """,
+            (action, target),
+        ).fetchone()
+        return row is not None
 
     def list_for_task(
         self, connection: sqlite3.Connection, task_id: str
@@ -1010,12 +1024,140 @@ class PromotionRepository:
             raise PersistenceError("active pointer was not updated")
 
 
+@dataclass(frozen=True)
+class StoredReport:
+    """One evaluator report envelope. The body carries the sealed verdict report."""
+
+    id: str
+    edi_instance_id: str
+    skill_id: str
+    version_id: str
+    run_id: str
+    task_id: str | None
+    candidate_digest: str
+    report_digest: str
+    protocol_digest: str
+    verdict: str
+    official: bool
+    envelope_digest: str
+    body: str
+    created_at: datetime
+
+
+_REPORT_COLUMNS = """
+    id, edi_instance_id, skill_id, version_id, run_id, task_id, candidate_digest,
+    report_digest, protocol_digest, verdict, official, envelope_digest, body,
+    created_at
+"""
+
+
+class ReportRepository:
+    """Evaluator reports and the version status they move. Methods do not commit."""
+
+    def insert(self, connection: sqlite3.Connection, row: StoredReport) -> None:
+        if row.verdict not in {"PASS", "FAIL", "INCONCLUSIVE"}:
+            raise PersistenceError("report verdict is not recognized")
+        connection.execute(
+            f"""
+            INSERT INTO evaluation_reports ({_REPORT_COLUMNS})
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(row.id),
+                parse_entity_id(row.edi_instance_id),
+                parse_skill_id(row.skill_id),
+                parse_entity_id(row.version_id),
+                parse_entity_id(row.run_id),
+                None if row.task_id is None else parse_entity_id(row.task_id),
+                parse_digest(row.candidate_digest),
+                parse_digest(row.report_digest),
+                parse_digest(row.protocol_digest),
+                row.verdict,
+                1 if row.official else 0,
+                parse_digest(row.envelope_digest),
+                row.body,
+                _stamp(row.created_at),
+            ),
+        )
+
+    def by_digest(
+        self, connection: sqlite3.Connection, report_digest: str
+    ) -> StoredReport | None:
+        row = connection.execute(
+            f"""
+            SELECT {_REPORT_COLUMNS}
+            FROM evaluation_reports
+            WHERE report_digest = ?
+            """,
+            (parse_digest(report_digest),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_report(row)
+
+    def for_version(
+        self, connection: sqlite3.Connection, version_id: str
+    ) -> tuple[StoredReport, ...]:
+        rows = connection.execute(
+            f"""
+            SELECT {_REPORT_COLUMNS}
+            FROM evaluation_reports
+            WHERE version_id = ?
+            ORDER BY rowid
+            """,
+            (parse_entity_id(version_id),),
+        ).fetchall()
+        return tuple(_stored_report(row) for row in rows)
+
+    def move_version(
+        self,
+        connection: sqlite3.Connection,
+        version_id: str,
+        *,
+        expected: SkillVersionState,
+        target: SkillVersionState,
+    ) -> None:
+        cursor = connection.execute(
+            """
+            UPDATE skill_versions
+            SET status = ?
+            WHERE id = ? AND status = ?
+            """,
+            (target.value, parse_entity_id(version_id), expected.value),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("version was not updated")
+
+
+def _stored_report(row: tuple[object, ...]) -> StoredReport:
+    return StoredReport(
+        id=str(row[0]),
+        edi_instance_id=str(row[1]),
+        skill_id=str(row[2]),
+        version_id=str(row[3]),
+        run_id=str(row[4]),
+        task_id=None if row[5] is None else str(row[5]),
+        candidate_digest=str(row[6]),
+        report_digest=str(row[7]),
+        protocol_digest=str(row[8]),
+        verdict=str(row[9]),
+        official=bool(row[10]),
+        envelope_digest=str(row[11]),
+        body=str(row[12]),
+        created_at=_parse_stamp(str(row[13])),
+    )
+
+
 def reconcile_tasks(
-    connection: sqlite3.Connection, *, now: datetime
+    connection: sqlite3.Connection,
+    *,
+    now: datetime,
+    live: Callable[[str], bool] | None = None,
 ) -> tuple[StoredTask, ...]:
     """Mark created and running tasks interrupted and record the audit event.
 
-    The caller owns the transaction. Terminal statuses are left unchanged.
+    The caller owns the transaction. Terminal statuses are left unchanged. A
+    task for which ``live`` returns True is still owned by a running process.
     """
     rows = connection.execute(
         """
@@ -1031,6 +1173,8 @@ def reconcile_tasks(
     changed: list[StoredTask] = []
     for task_id, status in rows:
         previous = str(status)
+        if live is not None and live(str(task_id)):
+            continue
         stored = tasks.update_status(
             connection,
             str(task_id),

@@ -18,9 +18,12 @@ from edi.application.catalog import (
     artifact_dir,
     bound_text,
     case_input,
+    grant_promotion,
     inspect_report,
     list_skills,
     preview_rollback,
+    register_package,
+    run_active,
     run_supplied,
     set_skill_enabled,
     skill_detail,
@@ -73,12 +76,35 @@ def register_skill(
     )
     report.add_argument("report_path", type=Path)
     _locations(report)
+    register = sub.add_parser(
+        "register", help="Validate and seal a package. It stays packaged."
+    )
+    register.add_argument("--package", type=Path, required=True)
+    register.add_argument("--image", required=True)
+    _locations(register)
+    grant = sub.add_parser(
+        "grant-approval",
+        help="Grant one promotion approval for a stored PASS report.",
+    )
+    grant.add_argument("--version", required=True)
+    grant.add_argument("--report-digest", required=True)
+    grant.add_argument("--expires-at", type=_aware, required=True)
+    _locations(grant)
     approve = sub.add_parser("approve", help="Install one digest-bound promotion.")
     approve.add_argument("--skill", required=True)
     approve.add_argument("--version", required=True)
     approve.add_argument("--approval", required=True)
-    approve.add_argument("--report", type=Path, required=True)
+    approve.add_argument("--report", type=Path, default=None)
     _locations(approve)
+    active = sub.add_parser(
+        "run-active", help="Run the active digest for a task. The pointer stays put."
+    )
+    active.add_argument("skill_id")
+    active.add_argument("--task", required=True)
+    active.add_argument("--input", type=Path, required=True)
+    active.add_argument("--qualification", type=Path, required=True)
+    active.add_argument("--binding", type=Path, required=True)
+    _locations(active)
     revert = sub.add_parser("rollback", help="Check or restore a prior digest.")
     revert.add_argument("skill_id")
     revert.add_argument("digest")
@@ -189,15 +215,61 @@ def _dispatch(args: argparse.Namespace, opened: TrustedState, state: Path) -> in
             viewed,
         )
         return 0
+    if command == "register":
+        registered = register_package(
+            opened, store, Path(args.package), str(args.image), _now()
+        )
+        sealed = {
+            "digest": registered.digest,
+            "skill_id": registered.skill_id,
+            "status": "packaged",
+            "version_id": registered.version_id,
+        }
+        _emit(state, _fields_text(sealed), args.json, sealed)
+        return 0
+    if command == "grant-approval":
+        approval = grant_promotion(
+            opened,
+            store,
+            version_id=str(args.version),
+            report_digest=str(args.report_digest),
+            expires_at=args.expires_at,
+            now=_now(),
+        )
+        granted = {
+            "approval_id": approval.id,
+            "candidate_digest": approval.candidate_digest,
+            "expires_at": approval.expires_at.isoformat(),
+            "report_digest": approval.report_digest,
+        }
+        _emit(state, _fields_text(granted), args.json, granted)
+        return 0
+    if command == "run-active":
+        run = run_active(
+            opened,
+            store,
+            skill_id=str(args.skill_id),
+            task_id=str(args.task),
+            input_path=Path(args.input),
+            qualification_path=Path(args.qualification),
+            binding_path=Path(args.binding),
+            scratch=state / "scratch" / str(uuid4()),
+            now=_now(),
+        )
+        payload = dict(_receipt_payload(run.receipt))
+        payload["version_id"] = run.version_id
+        text = f"version_id: {run.version_id}\n" + _receipt_text(run.receipt)
+        _emit(state, text, args.json, payload)
+        return 1 if run.receipt.denial is not None else 0
     if command == "approve":
-        report = inspect_report(Path(args.report))
+        reviewed = None if args.report is None else inspect_report(Path(args.report))
         approve_skill(
             opened,
             store,
             approval_id=str(args.approval),
             skill_id=str(args.skill),
             version_id=str(args.version),
-            report=report,
+            reviewed=reviewed,
             now=_now(),
         )
         detail = skill_detail(opened, store, str(args.skill))
@@ -347,6 +419,20 @@ def _case_text(case_id: str, payload: Mapping[str, object]) -> str:
             continue
         lines.append(f"{key}: {payload[key]}")
     return "\n".join(lines) + "\n"
+
+
+def _fields_text(fields: Mapping[str, object]) -> str:
+    return "".join(f"{key}: {fields[key]}\n" for key in sorted(fields))
+
+
+def _aware(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected an ISO 8601 time") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise argparse.ArgumentTypeError("time must include a UTC offset")
+    return parsed
 
 
 def _locations(parser: argparse.ArgumentParser) -> None:

@@ -45,8 +45,9 @@ def call_model(
     if stored.edi_instance_id != state.identity.id:
         raise PersistenceError("grant instance does not match the bound instance")
     secret = stored_secret(state.state_dir) or ""
+    attempts = _Attempts(state, grant_id, now, secret, task_id)
     try:
-        result = generate(
+        return generate(
             ledger,
             price,
             ceiling,
@@ -58,12 +59,14 @@ def call_model(
             now=now,
             started_at=started_at,
             step=step,
+            observe=attempts.record,
         )
     except ModelError as exc:
-        _audit(state, grant_id, exc.receipt, now, secret, task_id)
+        attempts.ensure(exc.receipt)
         raise
-    _audit(state, grant_id, result.receipt, now, secret, task_id)
-    return result
+    except BudgetStop as exc:
+        attempts.stopped(exc.reason)
+        raise
 
 
 def propose_for_task(
@@ -87,8 +90,9 @@ def propose_for_task(
     if stored.edi_instance_id != state.identity.id:
         raise PersistenceError("grant instance does not match the bound instance")
     secret = stored_secret(state.state_dir) or ""
+    attempts = _Attempts(state, grant_id, now, secret, task_id)
     try:
-        result = propose_tool(
+        return propose_tool(
             ledger,
             price,
             ceiling,
@@ -100,12 +104,65 @@ def propose_for_task(
             step=step,
             clock=clock,
             halt=halt,
+            observe=attempts.record,
         )
     except ModelError as exc:
-        _audit(state, grant_id, exc.receipt, now, secret, task_id)
+        attempts.ensure(exc.receipt)
         raise
-    _audit(state, grant_id, result.receipt, now, secret, task_id)
-    return result
+    except BudgetStop as exc:
+        attempts.stopped(exc.reason)
+        raise
+
+
+class _Attempts:
+    """Audit each provider send once, and the reason a send was refused."""
+
+    def __init__(
+        self,
+        state: TrustedState,
+        grant_id: str,
+        now: datetime,
+        secret: str,
+        task_id: str | None,
+    ) -> None:
+        self._state = state
+        self._grant_id = grant_id
+        self._now = now
+        self._secret = secret
+        self._task_id = task_id
+        self._seen: list[ModelReceipt] = []
+
+    def record(self, receipt: ModelReceipt) -> None:
+        _audit(
+            self._state, self._grant_id, receipt, self._now, self._secret, self._task_id
+        )
+        self._seen.append(receipt)
+
+    def ensure(self, receipt: ModelReceipt) -> None:
+        """A disclosure refusal is raised before any send and has no receipt yet."""
+        if not any(seen is receipt for seen in self._seen):
+            self.record(receipt)
+
+    def stopped(self, reason: str) -> None:
+        event = AuditEvent(
+            schema_version=1,
+            id=str(uuid4()),
+            edi_instance_id=self._state.identity.id,
+            actor="application",
+            action="model.stopped",
+            target=self._grant_id,
+            event_time=self._now,
+            task_id=self._task_id,
+            evidence=canonical_bytes(
+                {"reason": redact(reason, self._secret), "sends": len(self._seen)}
+            ).decode("utf-8"),
+        )
+        with transaction(self._state.connection):
+            self._state.audit.append(
+                self._state.connection,
+                event,
+                secret=stored_secret(self._state.state_dir),
+            )
 
 
 @dataclass(frozen=True)

@@ -18,10 +18,10 @@ from edi.application.promotion import capability_digest, grant_approval, promote
 from edi.application.registry import discover, seal_package
 from edi.application.rollback import USER_FILE_WARNING, rollback
 from edi.application.runtime import create_task
+from edi.application.skill_run import run_active_skill
 from edi.application.state import TrustedState, open_state
 from edi.application.workspace import grant_workspace
 from edi.domain.errors import DomainError, DomainErrorCode
-from edi.domain.transitions import transition_skill_version
 from edi.evaluation.contracts import Workflow
 from edi.evaluation.development import development_cases
 from edi.evaluation.gold import GoldStore
@@ -45,6 +45,7 @@ from edi.security.qualification import CONTROLS, Binding, Check, Qualification
 from edi.security.secsuite import environment_report, environment_status
 from edi.skills.bundle import ValidatedPackage, validate_package
 from edi.skills.execute import execute
+from tests.unit.report_samples import awaiting
 from tests.unit.sandbox_double import script_runner
 from tests.unit.skill_samples import IMAGE_DIGEST, load_members, offline_image, pack
 
@@ -92,16 +93,17 @@ def test_restart_reuses_the_promoted_digest(tmp_path: Path) -> None:
     skill_id = package.contract.manifest.skill_id
     scored = _score(package, digest, RUN, tmp_path / "scored")
     assert active_version_id(state.connection, skill_id) is None
-    _awaiting(state, FIRST)
+    store = artifact_dir(state.state_dir)
+    recorded = awaiting(state, store, skill_id, FIRST, scored.verdict_report, NOW)
+    assert recorded.official is False
     approval = _grant(state, scored.verdict_report, package)
     assert active_version_id(state.connection, skill_id) is None
     promote(
         state,
-        artifact_dir(state.state_dir),
+        store,
         approval_id=approval.id,
         skill_id=skill_id,
         version_id=FIRST,
-        report=scored.verdict_report,
         now=NOW,
     )
     evidence = _evidence(state, "promotion.committed")
@@ -121,7 +123,26 @@ def test_restart_reuses_the_promoted_digest(tmp_path: Path) -> None:
     grant = grant_workspace(state, "workspace/logs", ["read"], cwd=tmp_path, now=LATER)
     task = create_task(state, grant.id, str(FRESH["text"]), now=LATER)
     assert task.id != RUN
-    assert _run(package, FRESH, tmp_path / "reuse") == evaluate(Workflow.w1, FRESH)
+    qualification, binding, traces = _qualification(package.image_digest)
+    reused = run_active_skill(
+        state,
+        artifact_dir(state.state_dir),
+        skill_id=skill_id,
+        task_id=task.id,
+        qualification=qualification,
+        binding=binding,
+        traces=traces,
+        payload=FRESH,
+        scratch=tmp_path / "reuse" / "scratch",
+        now=LATER,
+        runner=script_runner(tmp_path / "reuse"),
+    )
+    assert reused.digest == digest
+    assert reused.version_id == FIRST
+    assert reused.receipt.result is not None
+    assert json.loads(reused.receipt.result) == evaluate(Workflow.w1, FRESH)
+    ran = _evidence(state, "skill.run")
+    assert ran == {"digest": digest, "outcome": "ok", "version_id": FIRST}
     assert active_version_id(state.connection, skill_id) == FIRST
     note = GATE.read_text(encoding="utf-8")
     assert f"manual digest reused: {digest}" in note
@@ -166,7 +187,7 @@ def test_tamper_and_unapproved_paths_stay_inactive(tmp_path: Path) -> None:
     )
     assert missed.verdict != "PASS"
     assert active_version_id(state.connection, skill_id) is None
-    _awaiting(state, FIRST)
+    awaiting(state, store, skill_id, FIRST, scored.verdict_report, NOW)
     expired = _grant(
         state,
         scored.verdict_report,
@@ -190,13 +211,13 @@ def test_tamper_and_unapproved_paths_stay_inactive(tmp_path: Path) -> None:
     second_package = validate_package(pack(members), offline_image())
     second = seal_package(state.connection, store, second_package, SECOND, NOW)
     assert second != digest
-    _awaiting(state, SECOND)
     second_score = _score(
         second_package,
         second,
         "00000000-0000-4000-8000-0000000000d4",
         tmp_path / "second",
     )
+    awaiting(state, store, skill_id, SECOND, second_score.verdict_report, NOW)
     second_approval = _grant(state, second_score.verdict_report, second_package)
     _promote(state, skill_id, SECOND, second_approval.id, second_score.verdict_report)
     restored = rollback(
@@ -375,7 +396,6 @@ def _promote(
         approval_id=approval_id,
         skill_id=skill_id,
         version_id=version_id,
-        report=report,
         now=NOW,
     )
 
@@ -400,27 +420,8 @@ def _grant(
         permission_digest=capability_digest(package.contract.manifest),
         expires_at=expires_at,
         actor="operator",
+        now=NOW,
     )
-
-
-def _awaiting(state: TrustedState, version_id: str) -> None:
-    _record(state, version_id, "packaged", "evaluated_pass", "evaluator")
-    _record(state, version_id, "evaluated_pass", "awaiting_approval", "application")
-
-
-def _record(
-    state: TrustedState, version_id: str, current: str, target: str, actor: str
-) -> None:
-    status = transition_skill_version(current, target, actor)
-    cursor = state.connection.execute(
-        """
-        UPDATE skill_versions
-        SET status = ?
-        WHERE id = ? AND status = ?
-        """,
-        (status.value, version_id, current),
-    )
-    assert cursor.rowcount == 1
 
 
 def _member(data: bytes, name: str) -> str:

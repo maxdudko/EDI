@@ -14,10 +14,10 @@ from edi.application.promotion import (
 )
 from edi.application.registry import seal_package
 from edi.application.state import TrustedState, open_state
-from edi.domain.transitions import transition_skill_version
 from edi.evaluation.verdict import VerdictReport, judge
 from edi.persistence.sqlite.store import active_version_id
 from edi.skills.bundle import validate_package
+from tests.unit.report_samples import awaiting
 from tests.unit.skill_samples import load_members, offline_image, pack
 from tests.unit.test_verdict import _cases, _security
 
@@ -42,6 +42,7 @@ def test_crash_before_commit_leaves_the_pointer(tmp_path: Path) -> None:
         permission_digest=permission,
         expires_at=LATER,
         actor="operator",
+        now=NOW,
     )
     stage_promotion(
         state,
@@ -80,6 +81,7 @@ def test_crash_after_commit_keeps_the_pointer_and_reports_the_missing_bundle(
         permission_digest=permission,
         expires_at=LATER,
         actor="operator",
+        now=NOW,
     )
     promote(
         state,
@@ -87,7 +89,6 @@ def test_crash_after_commit_keeps_the_pointer_and_reports_the_missing_bundle(
         approval_id=approval.id,
         skill_id=skill_id,
         version_id=VERSION,
-        report=report,
         now=NOW,
     )
     assert active_version_id(state.connection, skill_id) == VERSION
@@ -111,8 +112,6 @@ def _ready(
     package = validate_package(pack(load_members()), offline_image())
     bundle_store = tmp_path / "bundles"
     digest = seal_package(state.connection, bundle_store, package, version_id, NOW)
-    _record(state, version_id, "packaged", "evaluated_pass", "evaluator")
-    _record(state, version_id, "evaluated_pass", "awaiting_approval", "application")
     report = judge(
         candidate_digest=digest,
         baseline="unsupported",
@@ -127,6 +126,8 @@ def _ready(
         metric="correctness",
         mode="new_capability",
     )
+    skill_id = package.contract.manifest.skill_id
+    awaiting(state, bundle_store, skill_id, version_id, report, NOW)
     return (
         state,
         bundle_store,
@@ -148,6 +149,7 @@ def _grant_staged_other(state: TrustedState, skill_id: str) -> str:
         permission_digest="ef" * 32,
         expires_at=LATER,
         actor="operator",
+        now=NOW,
     )
     return stage_promotion(
         state,
@@ -156,18 +158,3 @@ def _grant_staged_other(state: TrustedState, skill_id: str) -> str:
         version_id=VERSION,
         digest="ab" * 32,
     )
-
-
-def _record(
-    state: TrustedState, version_id: str, current: str, target: str, actor: str
-) -> None:
-    status = transition_skill_version(current, target, actor)
-    cursor = state.connection.execute(
-        """
-        UPDATE skill_versions
-        SET status = ?
-        WHERE id = ? AND status = ?
-        """,
-        (status.value, version_id, current),
-    )
-    assert cursor.rowcount == 1
