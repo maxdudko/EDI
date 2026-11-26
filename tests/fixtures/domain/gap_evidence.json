@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "task_id": "00000000-0000-4000-8000-000000000002",
+  "tool": "structured.convert",
+  "observation_code": "gap",
+  "available_tools": ["structured.summarize", "workspace.list"],
+  "grant_actions": ["read", "stage_input"],
+  "contract": {
+    "schema_version": 1,
+    "purpose": "Parse structured application log records",
+    "input_schema_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "output_schema_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "permitted_digests": [],
+  "model_text_used": false
+}

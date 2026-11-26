@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "task_id": "00000000-0000-4000-8000-000000000002",
+  "classification": "capability_gap",
+  "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "contract": {
+    "schema_version": 1,
+    "purpose": "Parse structured application log records",
+    "input_schema_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "output_schema_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "missing_function": "structured.convert",
+  "baseline": "unsupported",
+  "success_metric": "functional_holdout",
+  "protocol_id": "edi-skill-eval/v1",
+  "requested_actions": []
+}

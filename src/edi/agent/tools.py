@@ -13,6 +13,13 @@ from edi.environment.linux_workspace.adapter import WorkspaceDenied
 
 _REGISTERED = frozenset({"workspace.list", "structured.summarize"})
 _ABSENT = frozenset({"structured.convert"})
+
+
+def available_tools() -> tuple[str, ...]:
+    """Registered host tools, sorted. An absent name is not a capability grant."""
+    return tuple(sorted(_REGISTERED))
+
+
 _SHELL = frozenset({"shell", "bash", "sh", "subprocess"})
 _SHELL_KEYS = frozenset({"command", "shell", "argv"})
 

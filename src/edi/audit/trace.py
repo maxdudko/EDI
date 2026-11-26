@@ -147,9 +147,9 @@ def project_trace(
 def project_event(event: AuditEvent, *, secret: str) -> EventView:
     """Copy the decision for one event and drop every other evidence key."""
     copied = _known(event, secret)
-    key = _DECISION.get(event.action, "")
-    decision = _text(copied, key, "") if key != "" else ""
-    return EventView(event.id, event.action, event.actor, decision)
+    return EventView(
+        event.id, event.action, event.actor, _projected(event.action, copied)
+    )
 
 
 def render_trace(trace: TaskTrace) -> str:
@@ -223,7 +223,54 @@ def _allowed(action: str) -> frozenset[str]:
         return frozenset({"status"})
     if action == "workspace.commit":
         return frozenset({"byte_count", "digest", "relative"})
+    if action == "gap.evidence":
+        return frozenset(
+            {
+                "classification",
+                "evidence_digest",
+                "observation_code",
+                "permitted_count",
+                "reason",
+                "tool",
+            }
+        )
+    if action == "gap.proposal":
+        return frozenset(
+            {
+                "baseline",
+                "classification",
+                "evidence_digest",
+                "permissions",
+                "success_metric",
+            }
+        )
     return frozenset()
+
+
+def _projected(action: str, copied: Mapping[str, object]) -> str:
+    if action == "gap.evidence":
+        return " ".join(
+            (
+                _text(copied, "classification", ""),
+                _text(copied, "reason", ""),
+                str(_whole(copied.get("permitted_count"))),
+                _text(copied, "evidence_digest", ""),
+            )
+        )
+    if action == "gap.proposal":
+        return " ".join(
+            (
+                _text(copied, "classification", ""),
+                _text(copied, "baseline", ""),
+                _text(copied, "evidence_digest", ""),
+                _text(copied, "permissions", ""),
+                _text(copied, "success_metric", ""),
+            )
+        )
+    key = _DECISION.get(action, "")
+    if key == "":
+        return ""
+    return _text(copied, key, "")
 
 
 def _redacted(value: object, secret: str) -> object:

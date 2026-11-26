@@ -17,6 +17,8 @@ from edi.domain.models import (
     EvaluationReport,
     EvolutionRun,
     Execution,
+    GapEvidence,
+    ImprovementProposal,
     InstanceIdentity,
     PermissionGrant,
     ReuseEvidence,
@@ -57,6 +59,8 @@ def _assert_error(
         ("evaluation_report.json", EvaluationReport),
         ("approval.json", Approval),
         ("reuse_evidence.json", ReuseEvidence),
+        ("gap_evidence.json", GapEvidence),
+        ("improvement_proposal.json", ImprovementProposal),
     ],
 )
 def test_valid_fixture_is_accepted(filename: str, model: type[DomainModel]) -> None:
@@ -120,6 +124,38 @@ def test_unrecognized_operation_name_is_rejected() -> None:
     payload = _load("permission_grant.json")
     payload["actions"] = ["frobnicate"]
     _assert_error(payload, PermissionGrant, "unknown_privileged_operation")
+
+
+def test_gap_evidence_rejects_model_text() -> None:
+    payload = _load("gap_evidence.json")
+    payload["model_text_used"] = True
+    with pytest.raises(ValidationError):
+        GapEvidence.model_validate(payload)
+
+
+def test_gap_evidence_rejects_an_unsorted_tool_catalog() -> None:
+    payload = _load("gap_evidence.json")
+    payload["available_tools"] = ["workspace.list", "structured.summarize"]
+    _assert_error(payload, GapEvidence, "invalid_permission")
+
+
+def test_proposal_rejects_a_grant_action() -> None:
+    payload = _load("improvement_proposal.json")
+    payload["requested_actions"] = ["read"]
+    with pytest.raises(ValidationError):
+        ImprovementProposal.model_validate(payload)
+
+
+def test_gap_proposal_baseline_must_be_unsupported() -> None:
+    payload = _load("improvement_proposal.json")
+    payload["baseline"] = "ab" * 32
+    _assert_error(payload, ImprovementProposal, "invalid_permission")
+
+
+def test_proposal_rejects_a_permission_classification() -> None:
+    payload = _load("improvement_proposal.json")
+    payload["classification"] = "permission_denied"
+    _assert_error(payload, ImprovementProposal, "invalid_permission")
 
 
 def test_reuse_task_must_differ() -> None:
