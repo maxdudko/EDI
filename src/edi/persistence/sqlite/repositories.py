@@ -716,6 +716,21 @@ class SkillRepository:
         ).fetchall()
         return tuple(_listed_skill(row) for row in rows)
 
+    def packaged_by_digest(
+        self, connection: sqlite3.Connection, digest: str
+    ) -> tuple[str, str]:
+        """Return the packaged skill and version for one sealed digest."""
+        rows = connection.execute(
+            """
+            SELECT skill_id, id FROM skill_versions
+            WHERE digest = ? AND status = ?
+            """,
+            (parse_digest(digest), SkillVersionState.packaged.value),
+        ).fetchall()
+        if len(rows) != 1:
+            raise PersistenceError("packaged candidate is not unique")
+        return str(rows[0][0]), str(rows[0][1])
+
 
 @dataclass(frozen=True)
 class StoredMemory:
@@ -1684,6 +1699,66 @@ class EvolutionRepository:
         if row is None:
             raise PersistenceError("candidate seal is missing")
         return _stored_seal(row)
+
+    def submission_exists(
+        self, connection: sqlite3.Connection, run_id: str, protocol_digest: str
+    ) -> bool:
+        row = connection.execute(
+            """
+            SELECT 1 FROM official_submissions
+            WHERE run_id = ? AND protocol_digest = ?
+            """,
+            (parse_entity_id(run_id), parse_digest(protocol_digest)),
+        ).fetchone()
+        return row is not None
+
+    def insert_submission(
+        self,
+        connection: sqlite3.Connection,
+        submission_id: str,
+        run_id: str,
+        protocol_digest: str,
+        candidate_digest: str,
+        report_digest: str,
+    ) -> None:
+        connection.execute(
+            """
+            INSERT INTO official_submissions (
+                id, run_id, protocol_digest, candidate_digest, report_digest
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(submission_id),
+                parse_entity_id(run_id),
+                parse_digest(protocol_digest),
+                parse_digest(candidate_digest),
+                parse_digest(report_digest),
+            ),
+        )
+
+    def is_quarantined(
+        self, connection: sqlite3.Connection, protocol_digest: str
+    ) -> bool:
+        row = connection.execute(
+            "SELECT 1 FROM protocol_quarantine WHERE protocol_digest = ?",
+            (parse_digest(protocol_digest),),
+        ).fetchone()
+        return row is not None
+
+    def quarantine(
+        self,
+        connection: sqlite3.Connection,
+        protocol_digest: str,
+        recorded_at: datetime,
+    ) -> None:
+        connection.execute(
+            """
+            INSERT INTO protocol_quarantine (protocol_digest, recorded_at)
+            VALUES (?, ?)
+            ON CONFLICT (protocol_digest) DO NOTHING
+            """,
+            (parse_digest(protocol_digest), _stamp(recorded_at)),
+        )
 
 
 def _sealed(text: str, digest: str) -> None:

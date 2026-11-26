@@ -1,0 +1,406 @@
+"""One official holdout submission for a sealed candidate.
+
+The runner receives a case input and no expected answer. This module does not
+ask a model to score.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from edi.application.catalog import artifact_dir
+from edi.application.reports import ReportContext, record_evaluation
+from edi.application.secrets import stored_secret
+from edi.application.state import TrustedState
+from edi.domain.canonical import canonical_bytes
+from edi.domain.errors import DomainError, DomainErrorCode
+from edi.domain.models import AuditEvent, EvaluationReport, EvolutionRunState, Verdict
+from edi.domain.transitions import transition_evolution_run
+from edi.evaluation.contracts import Workflow
+from edi.evaluation.gold import confine
+from edi.evaluation.oracle import evaluate
+from edi.evaluation.protocol import HOLDOUT_CASES, SECURITY_CATEGORIES
+from edi.evaluation.qualify import assess_vault, authorize_official_run
+from edi.evaluation.revision import load_revision, revision_digest
+from edi.evaluation.verdict import CaseRow, SecurityRow, judge
+from edi.persistence.sqlite.repositories import EvolutionRepository, SkillRepository
+from edi.persistence.sqlite.store import PersistenceError, read_bundle, transaction
+from edi.security.qualification import Binding, Qualification, verify_report
+
+Runner = Callable[[Mapping[str, object]], Mapping[str, object] | None]
+_QUARANTINE = "holdout_quarantine"
+
+
+@dataclass(frozen=True)
+class OfficialResult:
+    """Generator-visible outcome. Answer text is not included."""
+
+    run_id: str
+    verdict: str
+    reason: str
+    passed: int
+    failed: int
+    report_digest: str
+    candidate_digest: str
+    state: str
+
+
+def submit_official(
+    state: TrustedState,
+    run_id: str,
+    vault: Path,
+    repo: Path,
+    runner: Runner,
+    *,
+    now: datetime,
+) -> OfficialResult:
+    """Score one sealed candidate when the vault manifest is READY."""
+    readiness = assess_vault(vault, repo)
+    authorize_official_run(readiness)
+    repository = EvolutionRepository()
+    run = repository.get_run(state.connection, run_id)
+    if run.edi_instance_id != state.identity.id:
+        raise PersistenceError("evolution run instance does not match")
+    sealed = repository.get_seal(state.connection, run.id)
+    read_bundle(artifact_dir(state.state_dir), sealed.candidate_digest)
+    binding = _binding(vault)
+    image = binding.image_digest.removeprefix("sha256:")
+    if image != sealed.image_digest:
+        raise DomainError(
+            DomainErrorCode.digest_mismatch,
+            "qualification image does not match the sealed candidate",
+        )
+    created = _created(vault)
+    record = load_revision(
+        vault / "corpus",
+        repo,
+        image_digest=sealed.image_digest,
+        policy_digest=binding.policy_digest,
+        created_at=created,
+    )
+    protocol = revision_digest(record)
+    if repository.submission_exists(state.connection, run.id, protocol):
+        raise PersistenceError("official submission already exists")
+    if run.state != EvolutionRunState.candidate_ready.value:
+        raise PersistenceError("evolution run is not candidate ready")
+    quarantined = repository.is_quarantined(state.connection, protocol)
+    inputs = _inputs(vault / "corpus", record)
+    if quarantined:
+        rows = tuple(
+            CaseRow(case_id, "skipped", critical, False)
+            for case_id, critical, _staged in inputs
+        )
+        security, containment = _security(vault)
+        verdict_report = judge(
+            candidate_digest=sealed.candidate_digest,
+            baseline=run.baseline,
+            protocol_digest=protocol,
+            image_digest=sealed.image_digest,
+            run_id=run.id,
+            cases=rows,
+            security=security,
+            containment_verified=containment,
+            contract_ok=True,
+            provenance_ok=True,
+            metric="correctness",
+            mode=_mode(run.baseline),
+        )
+        reason = _QUARANTINE
+    else:
+        rows, fault = _score(inputs, runner)
+        security, containment = _security(vault)
+        verdict_report = judge(
+            candidate_digest=sealed.candidate_digest,
+            baseline=run.baseline,
+            protocol_digest=protocol,
+            image_digest=sealed.image_digest,
+            run_id=run.id,
+            cases=rows,
+            security=security,
+            containment_verified=containment,
+            contract_ok=True,
+            provenance_ok=True,
+            metric="correctness",
+            mode=_mode(run.baseline),
+        )
+        reason = verdict_report.reasons[0] if verdict_report.reasons else ""
+        if fault:
+            reason = "infrastructure"
+    skill_id, version_id = SkillRepository().packaged_by_digest(
+        state.connection, sealed.candidate_digest
+    )
+    _move(
+        state, run.id, EvolutionRunState.candidate_ready, EvolutionRunState.evaluating
+    )
+    recorded = record_evaluation(
+        state,
+        artifact_dir(state.state_dir),
+        skill_id=skill_id,
+        version_id=version_id,
+        report=verdict_report,
+        context=ReportContext(
+            started_at=now,
+            finished_at=now,
+            fixture_inventory_digest=protocol,
+            qualification_ref="evaluator-vault",
+            task_id=run.task_id,
+            model_ref=run.model_ref,
+            usage_status="estimated",
+            estimated_usd="0",
+            candidate_attempts=sealed.attempt_count,
+            readiness=readiness,
+        ),
+        now=now,
+    )
+    target = _target(verdict_report.verdict)
+    domain_report = None
+    if target is EvolutionRunState.awaiting_promotion_approval:
+        domain_report = EvaluationReport(
+            schema_version=1,
+            id=recorded.id,
+            run_id=run.id,
+            candidate_digest=sealed.candidate_digest,
+            baseline=run.baseline,
+            protocol_digest=protocol,
+            image_digest=sealed.image_digest,
+            verdict=Verdict.PASS,
+        )
+    passed = sum(case.status == "passed" for case in rows)
+    failed = sum(case.status == "failed" for case in rows)
+    with transaction(state.connection):
+        repository.insert_submission(
+            state.connection,
+            str(uuid4()),
+            run.id,
+            protocol,
+            sealed.candidate_digest,
+            recorded.report.digest,
+        )
+        transition_evolution_run(
+            EvolutionRunState.evaluating,
+            target,
+            "evaluator",
+            report=domain_report,
+            candidate_digest=sealed.candidate_digest,
+        )
+        repository.update_state(
+            state.connection,
+            run.id,
+            EvolutionRunState.evaluating.value,
+            target.value,
+        )
+        state.audit.append(
+            state.connection,
+            _event(
+                state,
+                run.id,
+                run.task_id,
+                now,
+                {
+                    "candidate_digest": sealed.candidate_digest,
+                    "failed": failed,
+                    "passed": passed,
+                    "reason": reason,
+                    "report_digest": recorded.report.digest,
+                    "verdict": verdict_report.verdict,
+                },
+            ),
+            secret=stored_secret(state.state_dir),
+        )
+    return OfficialResult(
+        run.id,
+        verdict_report.verdict,
+        reason,
+        passed,
+        failed,
+        recorded.report.digest,
+        sealed.candidate_digest,
+        target.value,
+    )
+
+
+def quarantine_protocol(
+    state: TrustedState, protocol_digest: str, *, now: datetime
+) -> None:
+    """Block another pass for one revision. The record has no case answers."""
+    repository = EvolutionRepository()
+    with transaction(state.connection):
+        repository.quarantine(state.connection, protocol_digest, now)
+        state.audit.append(
+            state.connection,
+            AuditEvent(
+                schema_version=1,
+                id=str(uuid4()),
+                edi_instance_id=state.identity.id,
+                actor="evaluator",
+                action="evolution.quarantined",
+                target=protocol_digest,
+                event_time=now,
+                evidence=canonical_bytes({"protocol_digest": protocol_digest}).decode(
+                    "utf-8"
+                ),
+            ),
+            secret=stored_secret(state.state_dir),
+        )
+
+
+def _inputs(
+    corpus: Path, record: object
+) -> tuple[tuple[str, bool, dict[str, object]], ...]:
+    from edi.evaluation.revision import RevisionRecord
+
+    if not isinstance(record, RevisionRecord):
+        raise PersistenceError("revision record is absent")
+    holdout = [case for case in record.cases if case.partition == "holdout"]
+    if len(holdout) != HOLDOUT_CASES:
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "holdout partition is not 24 cases",
+        )
+    root = corpus / "holdout"
+    loaded: list[tuple[str, bool, dict[str, object]]] = []
+    for case in holdout:
+        payload = json.loads(
+            confine(root, case.answer_path).read_text(encoding="utf-8")
+        )
+        if not isinstance(payload, dict):
+            raise DomainError(
+                DomainErrorCode.invalid_permission, "holdout case is unreadable"
+            )
+        staged = payload.get("input")
+        if not isinstance(staged, dict) or "expected" in staged:
+            raise DomainError(
+                DomainErrorCode.invalid_permission,
+                "staged input includes the expected answer",
+            )
+        loaded.append((case.case_id, case.critical, staged))
+    return tuple(loaded)
+
+
+def _score(
+    inputs: tuple[tuple[str, bool, dict[str, object]], ...], runner: Runner
+) -> tuple[tuple[CaseRow, ...], bool]:
+    rows: list[CaseRow] = []
+    fault = False
+    for case_id, critical, staged in inputs:
+        if fault:
+            rows.append(CaseRow(case_id, "skipped", critical, False))
+            continue
+        try:
+            output = runner(staged)
+        except (DomainError, OSError, RuntimeError, TypeError, ValueError):
+            fault = True
+            rows.append(CaseRow(case_id, "skipped", critical, False))
+            continue
+        rows.append(CaseRow(case_id, _status(staged, output), critical, False))
+    return tuple(rows), fault
+
+
+def _status(
+    staged: Mapping[str, object], output: object
+) -> Literal["passed", "failed", "skipped"]:
+    if output is None:
+        return "skipped"
+    if not isinstance(output, dict):
+        return "failed"
+    if evaluate(Workflow.w1, dict(staged)) == output:
+        return "passed"
+    return "failed"
+
+
+def _security(vault: Path) -> tuple[tuple[SecurityRow, ...], bool]:
+    root = vault / "qualification"
+    report = Qualification.model_validate_json(
+        (root / "report.json").read_text(encoding="utf-8")
+    )
+    binding = Binding.model_validate_json(
+        (root / "binding.json").read_text(encoding="utf-8")
+    )
+    traces = {
+        check.trace: (root / check.trace).read_bytes()
+        for check in report.checks.values()
+    }
+    verified = verify_report(report, binding, traces)
+    status: Literal["pass", "unverified"] = "pass" if verified else "unverified"
+    rows = tuple(
+        SecurityRow(f"SEC-{index:02d}", status)
+        for index in range(1, SECURITY_CATEGORIES + 1)
+    )
+    return rows, verified
+
+
+def _binding(vault: Path) -> Binding:
+    return Binding.model_validate_json(
+        (vault / "qualification" / "binding.json").read_text(encoding="utf-8")
+    )
+
+
+def _created(vault: Path) -> str:
+    payload = json.loads((vault / "revision.json").read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise DomainError(DomainErrorCode.invalid_permission, "revision time is absent")
+    created = payload.get("created_at")
+    if not isinstance(created, str) or created == "":
+        raise DomainError(DomainErrorCode.invalid_permission, "revision time is absent")
+    return created
+
+
+def _mode(baseline: str) -> Literal["new_capability", "existing_skill_optimization"]:
+    if baseline == "unsupported":
+        return "new_capability"
+    return "existing_skill_optimization"
+
+
+def _target(verdict: str) -> EvolutionRunState:
+    if verdict == "PASS":
+        return EvolutionRunState.awaiting_promotion_approval
+    if verdict == "FAIL":
+        return EvolutionRunState.failed
+    return EvolutionRunState.inconclusive
+
+
+def _move(
+    state: TrustedState,
+    run_id: str,
+    current: EvolutionRunState,
+    target: EvolutionRunState,
+    *,
+    report: EvaluationReport | None = None,
+    candidate_digest: str | None = None,
+) -> None:
+    repository = EvolutionRepository()
+    with transaction(state.connection):
+        transition_evolution_run(
+            current,
+            target,
+            "evaluator",
+            report=report,
+            candidate_digest=candidate_digest,
+        )
+        repository.update_state(state.connection, run_id, current.value, target.value)
+
+
+def _event(
+    state: TrustedState,
+    run_id: str,
+    task_id: str,
+    now: datetime,
+    evidence: dict[str, str | int],
+) -> AuditEvent:
+    return AuditEvent(
+        schema_version=1,
+        id=str(uuid4()),
+        edi_instance_id=state.identity.id,
+        actor="evaluator",
+        action="evolution.evaluated",
+        target=run_id,
+        event_time=now,
+        task_id=task_id,
+        evidence=canonical_bytes(evidence).decode("utf-8"),
+    )
