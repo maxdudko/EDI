@@ -16,11 +16,13 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from edi.audit.redact import PayloadRefusal, refuse_payload
-from edi.domain.canonical import canonical_bytes
-from edi.domain.ids import parse_digest, parse_entity_id, parse_skill_id
+from edi.domain.canonical import canonical_bytes, seal
+from edi.domain.ids import parse_baseline, parse_digest, parse_entity_id, parse_skill_id
 from edi.domain.models import (
     AuditEvent,
+    EvolutionRunState,
     Execution,
+    FailureClassification,
     InstanceIdentity,
     PermissionGrant,
     Task,
@@ -1352,6 +1354,251 @@ def _stored_attempt(row: tuple[object, ...]) -> StoredAttempt:
         digest=str(row[3]),
         approval_id=str(row[4]),
         state=str(row[5]),
+    )
+
+
+_TERMINAL_RUNS = (
+    EvolutionRunState.failed.value,
+    EvolutionRunState.inconclusive.value,
+    EvolutionRunState.promoted.value,
+    EvolutionRunState.rejected.value,
+    EvolutionRunState.expired.value,
+    EvolutionRunState.cancelled.value,
+)
+
+
+@dataclass(frozen=True)
+class StoredEvolutionRun:
+    """Pinned experiment row. The pin columns are not updated."""
+
+    id: str
+    edi_instance_id: str
+    task_id: str
+    classification: str
+    baseline: str
+    proposal_digest: str
+    evidence_digest: str
+    protocol_digest: str
+    model_ref: str
+    workspace_grant_id: str
+    permission_digest: str
+    proposal: str
+    budget: str
+    deadline: datetime
+    state: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class StoredExperimentApproval:
+    """Consent to generate. This row is not a promotion approval."""
+
+    id: str
+    run_id: str
+    proposal_digest: str
+    protocol_digest: str
+    permission_digest: str
+    actor: str
+    decision: str
+    expires_at: datetime
+    consumed_at: datetime | None
+
+
+class EvolutionRepository:
+    """Evolution rows. Methods do not commit and do not rewrite pins."""
+
+    def insert_run(
+        self, connection: sqlite3.Connection, row: StoredEvolutionRun
+    ) -> None:
+        if row.state != EvolutionRunState.proposed.value:
+            raise PersistenceError("evolution run must start proposed")
+        try:
+            classification = FailureClassification(row.classification).value
+            state = EvolutionRunState(row.state).value
+        except ValueError as exc:
+            raise PersistenceError("evolution run is not recognized") from exc
+        _sealed(row.proposal, row.proposal_digest)
+        _canonical(row.budget)
+        connection.execute(
+            """
+            INSERT INTO evolution_runs (
+                id, edi_instance_id, task_id, classification, baseline,
+                proposal_digest, evidence_digest, protocol_digest, model_ref,
+                workspace_grant_id, permission_digest, proposal, budget,
+                deadline, state, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(row.id),
+                parse_entity_id(row.edi_instance_id),
+                parse_entity_id(row.task_id),
+                classification,
+                parse_baseline(row.baseline),
+                parse_digest(row.proposal_digest),
+                parse_digest(row.evidence_digest),
+                parse_digest(row.protocol_digest),
+                row.model_ref,
+                parse_entity_id(row.workspace_grant_id),
+                parse_digest(row.permission_digest),
+                row.proposal,
+                row.budget,
+                _stamp(row.deadline),
+                state,
+                _stamp(row.created_at),
+            ),
+        )
+
+    def get_run(
+        self, connection: sqlite3.Connection, run_id: str
+    ) -> StoredEvolutionRun:
+        row = connection.execute(
+            """
+            SELECT id, edi_instance_id, task_id, classification, baseline,
+                   proposal_digest, evidence_digest, protocol_digest, model_ref,
+                   workspace_grant_id, permission_digest, proposal, budget,
+                   deadline, state, created_at
+            FROM evolution_runs
+            WHERE id = ?
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("evolution run is missing")
+        return _stored_run(row)
+
+    def update_state(
+        self,
+        connection: sqlite3.Connection,
+        run_id: str,
+        current: str,
+        target: str,
+    ) -> None:
+        cursor = connection.execute(
+            """
+            UPDATE evolution_runs
+            SET state = ?
+            WHERE id = ? AND state = ?
+            """,
+            (
+                EvolutionRunState(target).value,
+                parse_entity_id(run_id),
+                EvolutionRunState(current).value,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("evolution run state was not updated")
+
+    def count_open(self, connection: sqlite3.Connection, instance_id: str) -> int:
+        placeholders = ", ".join("?" for _ in _TERMINAL_RUNS)
+        row = connection.execute(
+            f"""
+            SELECT COUNT(*) FROM evolution_runs
+            WHERE edi_instance_id = ? AND state NOT IN ({placeholders})
+            """,
+            (parse_entity_id(instance_id), *_TERMINAL_RUNS),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("evolution run count is missing")
+        return int(row[0])
+
+    def insert_approval(
+        self, connection: sqlite3.Connection, row: StoredExperimentApproval
+    ) -> None:
+        if row.actor != "operator":
+            raise PersistenceError("approval actor is not recognized")
+        if row.decision not in {"APPROVED", "REJECTED", "EXPIRED"}:
+            raise PersistenceError("approval decision is not recognized")
+        if row.decision == "APPROVED" and row.consumed_at is None:
+            raise PersistenceError("experiment approval must be single-use")
+        if row.decision != "APPROVED" and row.consumed_at is not None:
+            raise PersistenceError("experiment approval must be single-use")
+        connection.execute(
+            """
+            INSERT INTO experiment_approvals (
+                id, run_id, proposal_digest, protocol_digest, permission_digest,
+                actor, decision, expires_at, consumed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(row.id),
+                parse_entity_id(row.run_id),
+                parse_digest(row.proposal_digest),
+                parse_digest(row.protocol_digest),
+                parse_digest(row.permission_digest),
+                row.actor,
+                row.decision,
+                _stamp(row.expires_at),
+                _optional_stamp(row.consumed_at),
+            ),
+        )
+
+    def get_approval(
+        self, connection: sqlite3.Connection, approval_id: str
+    ) -> StoredExperimentApproval | None:
+        row = connection.execute(
+            """
+            SELECT id, run_id, proposal_digest, protocol_digest, permission_digest,
+                   actor, decision, expires_at, consumed_at
+            FROM experiment_approvals
+            WHERE id = ?
+            """,
+            (parse_entity_id(approval_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_experiment_approval(row)
+
+
+def _sealed(text: str, digest: str) -> None:
+    _canonical(text)
+    if seal(json.loads(text))[1] != digest:
+        raise PersistenceError("evolution pin does not match its digest")
+
+
+def _canonical(text: str) -> None:
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise PersistenceError("evolution pin is not canonical") from exc
+    if canonical_bytes(parsed).decode("utf-8") != text:
+        raise PersistenceError("evolution pin is not canonical")
+
+
+def _stored_run(row: sqlite3.Row | tuple[object, ...]) -> StoredEvolutionRun:
+    return StoredEvolutionRun(
+        id=str(row[0]),
+        edi_instance_id=str(row[1]),
+        task_id=str(row[2]),
+        classification=str(row[3]),
+        baseline=str(row[4]),
+        proposal_digest=str(row[5]),
+        evidence_digest=str(row[6]),
+        protocol_digest=str(row[7]),
+        model_ref=str(row[8]),
+        workspace_grant_id=str(row[9]),
+        permission_digest=str(row[10]),
+        proposal=str(row[11]),
+        budget=str(row[12]),
+        deadline=_parse_stamp(str(row[13])),
+        state=str(row[14]),
+        created_at=_parse_stamp(str(row[15])),
+    )
+
+
+def _stored_experiment_approval(
+    row: sqlite3.Row | tuple[object, ...],
+) -> StoredExperimentApproval:
+    consumed = row[8]
+    return StoredExperimentApproval(
+        id=str(row[0]),
+        run_id=str(row[1]),
+        proposal_digest=str(row[2]),
+        protocol_digest=str(row[3]),
+        permission_digest=str(row[4]),
+        actor=str(row[5]),
+        decision=str(row[6]),
+        expires_at=_parse_stamp(str(row[7])),
+        consumed_at=None if consumed is None else _parse_stamp(str(consumed)),
     )
 
 

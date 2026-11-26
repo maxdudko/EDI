@@ -244,6 +244,19 @@ def _allowed(action: str) -> frozenset[str]:
                 "success_metric",
             }
         )
+    if action == "evolution.opened":
+        return frozenset(
+            {
+                "baseline",
+                "deadline",
+                "model_ref",
+                "protocol_digest",
+                "run_id",
+                "state",
+            }
+        )
+    if action == "evolution.decided":
+        return frozenset({"approval_id", "decision", "run_id", "state"})
     return frozenset()
 
 
@@ -267,6 +280,16 @@ def _projected(action: str, copied: Mapping[str, object]) -> str:
                 _text(copied, "success_metric", ""),
             )
         )
+    if action == "evolution.opened":
+        return " ".join(
+            (
+                _text(copied, "state", ""),
+                _text(copied, "baseline", ""),
+                _text(copied, "protocol_digest", ""),
+            )
+        )
+    if action == "evolution.decided":
+        return " ".join((_text(copied, "decision", ""), _text(copied, "state", "")))
     key = _DECISION.get(action, "")
     if key == "":
         return ""

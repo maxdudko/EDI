@@ -15,6 +15,7 @@ from edi.domain.models import (
     AuditEvent,
     DomainModel,
     EvaluationReport,
+    EvolutionProposal,
     EvolutionRun,
     Execution,
     GapEvidence,
@@ -61,6 +62,7 @@ def _assert_error(
         ("reuse_evidence.json", ReuseEvidence),
         ("gap_evidence.json", GapEvidence),
         ("improvement_proposal.json", ImprovementProposal),
+        ("evolution_proposal.json", EvolutionProposal),
     ],
 )
 def test_valid_fixture_is_accepted(filename: str, model: type[DomainModel]) -> None:

@@ -1,0 +1,157 @@
+"""Evolution commands. Handlers call the application and do not choose transitions."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+
+from edi.application.config import ConfigError
+from edi.application.evolution import decide_experiment, review_experiment
+from edi.application.identity import IdentityError, identity_path
+from edi.application.paths import LayoutError, config_dir, migration_dir, state_dir
+from edi.application.secrets import mask_text, stored_secret
+from edi.application.state import TrustedState, open_state
+from edi.domain.canonical import canonical_bytes
+from edi.domain.errors import DomainError
+from edi.persistence.sqlite.store import PersistenceError
+
+
+def register_evolution(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    """Add the evolution command and its subcommands."""
+    evolution = commands.add_parser("evolution", help="Review or decide an experiment.")
+    sub = evolution.add_subparsers(dest="evolution_command", required=True)
+    show = sub.add_parser("show", help="Show the pinned experiment review.")
+    show.add_argument("run_id")
+    _locations(show)
+    decide = sub.add_parser("decide", help="Approve or deny an experiment.")
+    decide.add_argument("run_id")
+    decide.add_argument("--approve", action="store_true")
+    decide.add_argument("--deny", action="store_true")
+    decide.add_argument("--expires-at", type=_aware, default=None)
+    _locations(decide)
+
+
+def evolution_command(args: argparse.Namespace) -> int:
+    """Dispatch one evolution subcommand."""
+    state, config = _dirs(args)
+    if _missing(state):
+        return 1
+    try:
+        opened = open_state(state, config, migration_dir(), now=_now())
+    except (IdentityError, ConfigError, LayoutError, PersistenceError) as exc:
+        return _fail(state, str(exc))
+    try:
+        return _dispatch(args, opened, state)
+    except (DomainError, PersistenceError) as exc:
+        return _fail(state, str(exc))
+    finally:
+        opened.close()
+
+
+def _dispatch(args: argparse.Namespace, opened: TrustedState, state: Path) -> int:
+    command = str(args.evolution_command)
+    if command == "show":
+        review = review_experiment(opened, str(args.run_id))
+        payload: dict[str, object] = {
+            "attempts": review.attempts,
+            "baseline": review.baseline,
+            "budget_calls": review.budget_calls,
+            "budget_steps": review.budget_steps,
+            "budget_usd": review.budget_usd,
+            "deadline": review.deadline.isoformat(),
+            "expected_action": review.expected_action,
+            "model_ref": review.model_ref,
+            "network": review.network,
+            "permission_digest": review.permission_digest,
+            "proposal_digest": review.proposal_digest,
+            "protocol_digest": review.protocol_digest,
+            "run_id": review.run_id,
+            "state": review.state,
+            "wall_clock_seconds": review.wall_clock_seconds,
+            "workspace_actions": list(review.workspace_actions),
+            "workspace_scope": review.workspace_scope,
+        }
+        _emit(state, _review_text(payload), args.json, payload)
+        return 0
+    if command == "decide":
+        approved = bool(args.approve)
+        denied = bool(args.deny)
+        if approved == denied:
+            return _fail(state, "choose approve or deny")
+        decision = "approve" if approved else "deny"
+        expires_at = args.expires_at if isinstance(args.expires_at, datetime) else None
+        run = decide_experiment(
+            opened,
+            str(args.run_id),
+            decision,
+            actor="operator",
+            now=_now(),
+            expires_at=expires_at,
+        )
+        payload = {"run_id": run.id, "state": run.state}
+        _emit(state, f"run_id: {run.id}\nstate: {run.state}\n", args.json, payload)
+        return 0
+    return _fail(state, "evolution command is not recognized")
+
+
+def _review_text(payload: Mapping[str, object]) -> str:
+    lines: list[str] = []
+    for key in sorted(payload):
+        value = payload[key]
+        if isinstance(value, list):
+            shown = ",".join(str(item) for item in value)
+        else:
+            shown = str(value)
+        lines.append(f"{key}: {shown}")
+    return "\n".join(lines) + "\n"
+
+
+def _aware(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected an ISO 8601 time") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise argparse.ArgumentTypeError("time must include a UTC offset")
+    return parsed
+
+
+def _locations(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--state-dir", type=Path, default=None)
+    parser.add_argument("--config-dir", type=Path, default=None)
+    parser.add_argument("--json", action="store_true")
+
+
+def _dirs(args: argparse.Namespace) -> tuple[Path, Path]:
+    state = state_dir() if args.state_dir is None else args.state_dir
+    config = config_dir() if args.config_dir is None else args.config_dir
+    return state, config
+
+
+def _missing(state: Path) -> bool:
+    if identity_path(state).is_file() and not identity_path(state).is_symlink():
+        return False
+    print("missing instance: run edi init", file=sys.stderr)
+    return True
+
+
+def _emit(state: Path, text: str, as_json: bool, payload: Mapping[str, object]) -> None:
+    if as_json:
+        body = canonical_bytes(payload).decode("utf-8") + "\n"
+    else:
+        body = text
+    sys.stdout.write(mask_text(body, stored_secret(state)))
+
+
+def _fail(state: Path, message: str) -> int:
+    print(mask_text(message, stored_secret(state)), file=sys.stderr)
+    return 1
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)

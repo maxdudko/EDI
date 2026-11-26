@@ -361,15 +361,6 @@ def _text(state: TrustedState) -> str:
 
 
 def _evolution_rows(state: TrustedState) -> int:
-    row = state.connection.execute(
-        """
-        SELECT COUNT(*) FROM audit_events
-        WHERE action LIKE 'evolution.%'
-        """
-    ).fetchone()
-    table = state.connection.execute(
-        "SELECT name FROM sqlite_master WHERE name = 'evolution_runs'"
-    ).fetchone()
+    row = state.connection.execute("SELECT COUNT(*) FROM evolution_runs").fetchone()
     assert row is not None
-    assert table is None
     return int(row[0])
