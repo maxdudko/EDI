@@ -1548,6 +1548,68 @@ class EvolutionRepository:
             return None
         return _stored_experiment_approval(row)
 
+    def approval_for_run(
+        self, connection: sqlite3.Connection, run_id: str
+    ) -> StoredExperimentApproval | None:
+        row = connection.execute(
+            """
+            SELECT id, run_id, proposal_digest, protocol_digest, permission_digest,
+                   actor, decision, expires_at, consumed_at
+            FROM experiment_approvals
+            WHERE run_id = ?
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_experiment_approval(row)
+
+    def count_attempts(self, connection: sqlite3.Connection, run_id: str) -> int:
+        row = connection.execute(
+            "SELECT COUNT(*) FROM evolution_attempts WHERE run_id = ?",
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("attempt count is missing")
+        return int(row[0])
+
+    def latest_reason(self, connection: sqlite3.Connection, run_id: str) -> str:
+        row = connection.execute(
+            """
+            SELECT reason FROM evolution_attempts
+            WHERE run_id = ?
+            ORDER BY attempt DESC
+            LIMIT 1
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            return ""
+        return str(row[0])
+
+    def insert_attempt(
+        self,
+        connection: sqlite3.Connection,
+        run_id: str,
+        attempt: int,
+        reason: str,
+    ) -> None:
+        if attempt < 1 or attempt > 3:
+            raise PersistenceError("attempt is outside the limit")
+        if reason not in {
+            "package_valid",
+            "package_rejected",
+            "model_output_invalid",
+        }:
+            raise PersistenceError("attempt reason is not recognized")
+        connection.execute(
+            """
+            INSERT INTO evolution_attempts (id, run_id, attempt, reason)
+            VALUES (?, ?, ?, ?)
+            """,
+            (str(uuid4()), parse_entity_id(run_id), attempt, reason),
+        )
+
 
 def _sealed(text: str, digest: str) -> None:
     _canonical(text)

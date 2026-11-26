@@ -1,0 +1,219 @@
+"""Run the development loop for one approved experiment.
+
+Generated source is not executed here. The run stays in generating.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
+
+from edi.application.paths import ensure_private_directory
+from edi.application.secrets import stored_secret
+from edi.application.state import TrustedState
+from edi.domain.canonical import canonical_bytes
+from edi.domain.errors import DomainError
+from edi.domain.models import AuditEvent, EvolutionRunState
+from edi.evaluation.contracts import Workflow
+from edi.evaluation.protocol import EVOLUTION_ATTEMPTS
+from edi.evolution.generate import (
+    build_prompt,
+    member_texts,
+    pack_members,
+    write_development_fixtures,
+    write_members,
+)
+from edi.model_gateway.adapter import (
+    ModelError,
+    ProviderTransport,
+    SendStopped,
+    generate_members,
+)
+from edi.model_gateway.budget import (
+    EVOLUTION_CAPS,
+    BudgetScope,
+    BudgetStop,
+    Ledger,
+    PriceSnapshot,
+    TokenCeiling,
+)
+from edi.persistence.sqlite.repositories import EvolutionRepository, StoredEvolutionRun
+from edi.persistence.sqlite.store import PersistenceError, transaction
+from edi.skills.bundle import validate_package
+from edi.skills.contract import ReviewedImage
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    """One stopped loop. package_digest is set only when the package validates."""
+
+    run_id: str
+    reason: str
+    attempts: int
+    package_digest: str | None
+    state: str
+
+
+def generate_candidate(
+    state: TrustedState,
+    run_id: str,
+    workflow: Workflow,
+    image: ReviewedImage,
+    price: PriceSnapshot | None,
+    secret: str,
+    transport: ProviderTransport,
+    *,
+    now: datetime,
+    ledger: Ledger | None = None,
+    clock: Callable[[], datetime] | None = None,
+    halt: Callable[[], bool] | None = None,
+) -> GenerationResult:
+    """Generate at most three packages. A stop leaves the run generating."""
+    run = _ready(state, run_id, now)
+    budget = ledger if ledger is not None else Ledger(BudgetScope.evolution)
+    if budget.scope is not BudgetScope.evolution:
+        raise PersistenceError("ledger scope is not evolution")
+    ceiling = TokenCeiling(
+        EVOLUTION_CAPS.input_tokens // EVOLUTION_CAPS.calls,
+        EVOLUTION_CAPS.output_tokens // EVOLUTION_CAPS.calls,
+    )
+    root = _worktree(state.state_dir, run.id)
+    repository = EvolutionRepository()
+    while True:
+        completed = repository.count_attempts(state.connection, run.id)
+        if completed >= EVOLUTION_ATTEMPTS:
+            raise PersistenceError("attempt limit reached")
+        prompt = build_prompt(
+            workflow, repository.latest_reason(state.connection, run.id)
+        )
+        try:
+            result = generate_members(
+                budget,
+                price,
+                ceiling,
+                prompt,
+                secret,
+                transport,
+                now=now,
+                started_at=run.created_at,
+                step=completed + 1,
+                clock=clock,
+                halt=halt,
+            )
+        except SendStopped:
+            _stopped(state, run, "cancelled", now)
+            return _result(state, run.id, "cancelled", None)
+        except BudgetStop as exc:
+            _stopped(state, run, exc.reason, now)
+            return _result(state, run.id, exc.reason, None)
+        except ModelError:
+            _record(state, run, completed + 1, "model_output_invalid", workflow, now)
+            if completed + 1 >= EVOLUTION_ATTEMPTS:
+                return _result(state, run.id, "model_output_invalid", None)
+            continue
+        try:
+            files = member_texts(result.parsed)
+            write_members(root / f"attempt-{completed + 1}", files)
+            package = validate_package(pack_members(files), image)
+        except (DomainError, UnicodeError, OSError):
+            _record(state, run, completed + 1, "package_rejected", workflow, now)
+            if completed + 1 >= EVOLUTION_ATTEMPTS:
+                return _result(state, run.id, "package_rejected", None)
+            continue
+        _record(state, run, completed + 1, "package_valid", workflow, now)
+        return _result(state, run.id, "package_valid", package.digest)
+
+
+def _ready(state: TrustedState, run_id: str, now: datetime) -> StoredEvolutionRun:
+    repository = EvolutionRepository()
+    run = repository.get_run(state.connection, run_id)
+    if run.edi_instance_id != state.identity.id:
+        raise PersistenceError("evolution run instance does not match")
+    if run.state != EvolutionRunState.generating.value:
+        raise PersistenceError("evolution run is not generating")
+    if now > run.deadline:
+        raise PersistenceError("evolution deadline passed")
+    approval = repository.approval_for_run(state.connection, run.id)
+    if approval is None or approval.decision != "APPROVED":
+        raise PersistenceError("experiment approval is missing")
+    if approval.expires_at <= now:
+        raise PersistenceError("experiment approval is expired")
+    return run
+
+
+def _worktree(state_dir: Path, run_id: str) -> Path:
+    experiments = state_dir / "experiments"
+    experiments.mkdir(mode=0o700, exist_ok=True)
+    ensure_private_directory(experiments)
+    root = experiments / run_id
+    root.mkdir(mode=0o700, exist_ok=True)
+    ensure_private_directory(root)
+    return root
+
+
+def _record(
+    state: TrustedState,
+    run: StoredEvolutionRun,
+    attempt: int,
+    reason: str,
+    workflow: Workflow,
+    now: datetime,
+) -> None:
+    root = _worktree(state.state_dir, run.id)
+    write_development_fixtures(root, workflow)
+    repository = EvolutionRepository()
+    with transaction(state.connection):
+        repository.insert_attempt(state.connection, run.id, attempt, reason)
+        state.audit.append(
+            state.connection,
+            _event(
+                state,
+                "evolution.attempt",
+                run,
+                now,
+                {"attempt": attempt, "reason": reason},
+            ),
+            secret=stored_secret(state.state_dir),
+        )
+
+
+def _stopped(
+    state: TrustedState, run: StoredEvolutionRun, reason: str, now: datetime
+) -> None:
+    with transaction(state.connection):
+        state.audit.append(
+            state.connection,
+            _event(state, "evolution.stopped", run, now, {"reason": reason}),
+            secret=stored_secret(state.state_dir),
+        )
+
+
+def _result(
+    state: TrustedState, run_id: str, reason: str, package_digest: str | None
+) -> GenerationResult:
+    run = EvolutionRepository().get_run(state.connection, run_id)
+    attempts = EvolutionRepository().count_attempts(state.connection, run_id)
+    return GenerationResult(run.id, reason, attempts, package_digest, run.state)
+
+
+def _event(
+    state: TrustedState,
+    action: str,
+    run: StoredEvolutionRun,
+    now: datetime,
+    evidence: dict[str, str | int],
+) -> AuditEvent:
+    return AuditEvent(
+        schema_version=1,
+        id=str(uuid4()),
+        edi_instance_id=state.identity.id,
+        actor="application",
+        action=action,
+        target=run.id,
+        event_time=now,
+        task_id=run.task_id,
+        evidence=canonical_bytes(evidence).decode("utf-8"),
+    )

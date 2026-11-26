@@ -265,6 +265,84 @@ def generate(
     )
 
 
+def generate_members(
+    ledger: Ledger,
+    price: PriceSnapshot | None,
+    ceiling: TokenCeiling | None,
+    prompt: str,
+    secret: str,
+    transport: ProviderTransport,
+    *,
+    now: datetime,
+    started_at: datetime,
+    step: int,
+    clock: Callable[[], datetime] | None = None,
+    halt: Callable[[], bool] | None = None,
+    observe: Callable[[ModelReceipt], None] | None = None,
+) -> ModelResult:
+    """Ask for package files. The host supplies the prompt and the directory."""
+    _refuse_step(ledger.scope, step)
+    return _exchange(
+        ledger,
+        price,
+        ceiling,
+        redact(prompt, secret),
+        secret,
+        transport,
+        started_at=started_at,
+        clock=_frozen(clock, now),
+        halt=_halt(halt),
+        build=_status_payload,
+        interpret=interpret_members,
+        redact_body=_redact_members,
+        observe=observe,
+    )
+
+
+def interpret_members(
+    body: str,
+    *,
+    status_code: int | None,
+    timed_out: bool,
+    response_model: str | None,
+    request_model: str,
+) -> Interpreted:
+    """Read package files. A path outside the worktree is not a member."""
+    if timed_out:
+        return Interpreted("timeout")
+    if status_code == 429:
+        return Interpreted("rate_limited")
+    if body.strip() == "":
+        return Interpreted("empty")
+    try:
+        value = json.loads(body)
+    except json.JSONDecodeError:
+        if body.lstrip().startswith("{"):
+            return Interpreted("partial_json")
+        return Interpreted("malformed_json")
+    if not isinstance(value, dict):
+        return Interpreted("malformed_json")
+    version = value.get("schema_version")
+    if isinstance(version, bool) or version != 1:
+        return Interpreted("schema_invalid")
+    if response_model is not None and response_model != request_model:
+        return Interpreted("model_mismatch")
+    parsed: dict[str, str | int] = {"schema_version": 1}
+    for key, item in value.items():
+        if key == "schema_version":
+            continue
+        if not isinstance(item, str) or _member_path(key) is None:
+            return Interpreted("schema_invalid")
+        try:
+            item.encode("utf-8")
+        except UnicodeEncodeError:
+            return Interpreted("schema_invalid")
+        parsed[key] = item
+    if len(parsed) == 1:
+        return Interpreted("schema_invalid")
+    return Interpreted("ok", parsed)
+
+
 def propose_tool(
     ledger: Ledger,
     price: PriceSnapshot | None,
@@ -607,6 +685,23 @@ def _redact_parsed(parsed: dict[str, str | int], secret: str) -> dict[str, str |
     if redacted == status:
         return parsed
     return {"schema_version": parsed["schema_version"], "status": redacted}
+
+
+def _redact_members(parsed: dict[str, str | int], secret: str) -> dict[str, str | int]:
+    redacted: dict[str, str | int] = {}
+    for key, value in parsed.items():
+        if isinstance(value, str):
+            redacted[key] = redact(value, secret)
+        else:
+            redacted[key] = value
+    return redacted
+
+
+def _member_path(value: str) -> str | None:
+    try:
+        return parse_relative_path(value)
+    except DomainError:
+        return None
 
 
 def _redact_proposal(parsed: dict[str, str | int], secret: str) -> dict[str, str | int]:
