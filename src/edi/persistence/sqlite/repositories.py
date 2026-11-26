@@ -1390,6 +1390,23 @@ class StoredEvolutionRun:
 
 
 @dataclass(frozen=True)
+class StoredCandidateSeal:
+    """One sealed candidate. The row is not updated."""
+
+    run_id: str
+    candidate_digest: str
+    proposal_digest: str
+    baseline: str
+    model_ref: str
+    image_digest: str
+    protocol_digest: str
+    permission_digest: str
+    attempt_count: int
+    risk: str
+    sealed_at: datetime
+
+
+@dataclass(frozen=True)
 class StoredExperimentApproval:
     """Consent to generate. This row is not a promotion approval."""
 
@@ -1610,6 +1627,64 @@ class EvolutionRepository:
             (str(uuid4()), parse_entity_id(run_id), attempt, reason),
         )
 
+    def valid_attempt(self, connection: sqlite3.Connection, run_id: str) -> int:
+        row = connection.execute(
+            """
+            SELECT attempt, reason FROM evolution_attempts
+            WHERE run_id = ?
+            ORDER BY attempt DESC
+            LIMIT 1
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None or str(row[1]) != "package_valid":
+            raise PersistenceError("candidate package is absent")
+        return int(row[0])
+
+    def insert_seal(
+        self, connection: sqlite3.Connection, row: StoredCandidateSeal
+    ) -> None:
+        _canonical(row.risk)
+        connection.execute(
+            """
+            INSERT INTO candidate_seals (
+                run_id, candidate_digest, proposal_digest, baseline, model_ref,
+                image_digest, protocol_digest, permission_digest, attempt_count,
+                risk, sealed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(row.run_id),
+                parse_digest(row.candidate_digest),
+                parse_digest(row.proposal_digest),
+                parse_baseline(row.baseline),
+                row.model_ref,
+                parse_digest(row.image_digest),
+                parse_digest(row.protocol_digest),
+                parse_digest(row.permission_digest),
+                row.attempt_count,
+                row.risk,
+                _stamp(row.sealed_at),
+            ),
+        )
+
+    def get_seal(
+        self, connection: sqlite3.Connection, run_id: str
+    ) -> StoredCandidateSeal:
+        row = connection.execute(
+            """
+            SELECT run_id, candidate_digest, proposal_digest, baseline, model_ref,
+                   image_digest, protocol_digest, permission_digest, attempt_count,
+                   risk, sealed_at
+            FROM candidate_seals
+            WHERE run_id = ?
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("candidate seal is missing")
+        return _stored_seal(row)
+
 
 def _sealed(text: str, digest: str) -> None:
     _canonical(text)
@@ -1661,6 +1736,22 @@ def _stored_experiment_approval(
         decision=str(row[6]),
         expires_at=_parse_stamp(str(row[7])),
         consumed_at=None if consumed is None else _parse_stamp(str(consumed)),
+    )
+
+
+def _stored_seal(row: sqlite3.Row | tuple[object, ...]) -> StoredCandidateSeal:
+    return StoredCandidateSeal(
+        run_id=str(row[0]),
+        candidate_digest=str(row[1]),
+        proposal_digest=str(row[2]),
+        baseline=str(row[3]),
+        model_ref=str(row[4]),
+        image_digest=str(row[5]),
+        protocol_digest=str(row[6]),
+        permission_digest=str(row[7]),
+        attempt_count=int(str(row[8])),
+        risk=str(row[9]),
+        sealed_at=_parse_stamp(str(row[10])),
     )
 
 
