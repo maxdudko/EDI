@@ -25,6 +25,7 @@ from edi.domain.models import (
     FailureClassification,
     InstanceIdentity,
     PermissionGrant,
+    ReuseEvidence,
     Task,
     TaskStatus,
 )
@@ -1881,6 +1882,125 @@ def _stored_seal(row: sqlite3.Row | tuple[object, ...]) -> StoredCandidateSeal:
         risk=str(row[9]),
         sealed_at=_parse_stamp(str(row[10])),
     )
+
+
+class ReuseRepository:
+    """Later reuse rows and the once-only gain ledger. Methods do not commit."""
+
+    def evidence_exists(self, connection: sqlite3.Connection, task_id: str) -> bool:
+        row = connection.execute(
+            "SELECT 1 FROM reuse_evidence WHERE reuse_task_id = ?",
+            (parse_entity_id(task_id),),
+        ).fetchone()
+        return row is not None
+
+    def insert_evidence(
+        self,
+        connection: sqlite3.Connection,
+        evidence: ReuseEvidence,
+        *,
+        edi_instance_id: str,
+        created_at: datetime,
+    ) -> None:
+        connection.execute(
+            """
+            INSERT INTO reuse_evidence (
+                id, edi_instance_id, skill_digest, report_id, approval_id,
+                source_task_id, reuse_task_id, input_digest, source_ref,
+                oracle_digest, outcome, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(evidence.id),
+                parse_entity_id(edi_instance_id),
+                parse_digest(evidence.skill_digest),
+                parse_entity_id(evidence.report_id),
+                parse_entity_id(evidence.approval_id),
+                parse_entity_id(evidence.source_task_id),
+                parse_entity_id(evidence.reuse_task_id),
+                parse_digest(evidence.input_digest),
+                evidence.source_ref,
+                parse_digest(evidence.oracle_digest),
+                evidence.outcome,
+                _stamp(created_at),
+            ),
+        )
+
+    def gain_exists(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        capability_class: str,
+        skill_digest: str,
+        protocol_digest: str,
+    ) -> bool:
+        row = connection.execute(
+            """
+            SELECT 1 FROM capability_gains
+            WHERE capability_class = ? AND skill_digest = ? AND protocol_digest = ?
+            """,
+            (
+                capability_class,
+                parse_digest(skill_digest),
+                parse_digest(protocol_digest),
+            ),
+        ).fetchone()
+        return row is not None
+
+    def insert_gain(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        gain_id: str,
+        edi_instance_id: str,
+        capability_class: str,
+        skill_digest: str,
+        protocol_digest: str,
+        kind: str,
+        evidence_id: str,
+    ) -> None:
+        if kind not in {"new_capability", "verified_improvement"}:
+            raise PersistenceError("capability gain kind is not recognized")
+        if capability_class == "":
+            raise PersistenceError("capability class is absent")
+        connection.execute(
+            """
+            INSERT INTO capability_gains (
+                id, edi_instance_id, capability_class, skill_digest,
+                protocol_digest, kind, evidence_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(gain_id),
+                parse_entity_id(edi_instance_id),
+                capability_class,
+                parse_digest(skill_digest),
+                parse_digest(protocol_digest),
+                kind,
+                parse_entity_id(evidence_id),
+            ),
+        )
+
+    def counts(
+        self, connection: sqlite3.Connection, instance_id: str
+    ) -> tuple[int, int]:
+        rows = connection.execute(
+            """
+            SELECT kind, COUNT(*)
+            FROM capability_gains
+            WHERE edi_instance_id = ?
+            GROUP BY kind
+            """,
+            (parse_entity_id(instance_id),),
+        ).fetchall()
+        new_capabilities = 0
+        verified_improvements = 0
+        for kind, count in rows:
+            if kind == "new_capability":
+                new_capabilities = int(count)
+            elif kind == "verified_improvement":
+                verified_improvements = int(count)
+        return new_capabilities, verified_improvements
 
 
 def _stamp(value: datetime) -> str:

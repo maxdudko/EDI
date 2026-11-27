@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -13,11 +14,12 @@ from edi.application.config import ConfigError
 from edi.application.evolution import decide_experiment, review_experiment
 from edi.application.identity import IdentityError, identity_path
 from edi.application.paths import LayoutError, config_dir, migration_dir, state_dir
+from edi.application.reuse import reuse_promoted
 from edi.application.review import CandidateReview, decide_promotion, review_candidate
 from edi.application.secrets import mask_text, stored_secret
 from edi.application.state import TrustedState, open_state
 from edi.domain.canonical import canonical_bytes
-from edi.domain.errors import DomainError
+from edi.domain.errors import DomainError, DomainErrorCode
 from edi.persistence.sqlite.store import PersistenceError
 
 
@@ -50,6 +52,13 @@ def register_evolution(
     install.add_argument("--vault", type=Path, required=True)
     install.add_argument("--repo", type=Path, required=True)
     _locations(install)
+    reuse = sub.add_parser("reuse", help="Reuse a promoted skill on a later task.")
+    reuse.add_argument("run_id")
+    reuse.add_argument("--task", required=True)
+    reuse.add_argument("--input", type=Path, required=True, dest="reuse_input")
+    reuse.add_argument("--source", required=True)
+    reuse.add_argument("--vault", type=Path, required=True)
+    _locations(reuse)
 
 
 def evolution_command(args: argparse.Namespace) -> int:
@@ -159,7 +168,45 @@ def _dispatch(args: argparse.Namespace, opened: TrustedState, state: Path) -> in
             installed_payload,
         )
         return 0
+    if command == "reuse":
+        reused = reuse_promoted(
+            opened,
+            str(args.run_id),
+            str(args.task),
+            _reuse_input(args.reuse_input),
+            str(args.source),
+            args.vault,
+            now=_now(),
+        )
+        reused_payload = {
+            "new_capabilities": reused.new_capabilities,
+            "outcome": reused.outcome,
+            "verified_improvements": reused.verified_improvements,
+        }
+        _emit(
+            state,
+            (
+                f"new_capabilities: {reused.new_capabilities}\n"
+                f"outcome: {reused.outcome}\n"
+                f"verified_improvements: {reused.verified_improvements}\n"
+            ),
+            args.json,
+            reused_payload,
+        )
+        return 0
     return _fail(state, "evolution command is not recognized")
+
+
+def _reuse_input(path: Path) -> dict[str, object]:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise DomainError(
+            DomainErrorCode.invalid_permission, "reuse input is not json"
+        ) from exc
+    if not isinstance(loaded, dict):
+        raise DomainError(DomainErrorCode.invalid_permission, "reuse input is not json")
+    return loaded
 
 
 def _candidate_payload(review: CandidateReview) -> dict[str, object]:

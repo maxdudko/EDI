@@ -280,6 +280,10 @@ def _allowed(action: str) -> frozenset[str]:
         return frozenset({"candidate_digest", "verdict"})
     if action == "evolution.promoted":
         return frozenset({"approval_id", "candidate_digest", "report_digest"})
+    if action == "reuse.selected":
+        return frozenset({"digest", "input_digest", "source_ref", "task_id"})
+    if action in {"reuse.verified", "reuse.incorrect"}:
+        return frozenset({"digest", "oracle_digest", "outcome", "task_id"})
     return frozenset()
 
 
@@ -348,6 +352,22 @@ def _projected(action: str, copied: Mapping[str, object]) -> str:
                 _text(copied, "candidate_digest", ""),
                 _text(copied, "report_digest", ""),
                 _text(copied, "approval_id", ""),
+            )
+        )
+    if action == "reuse.selected":
+        return " ".join(
+            (
+                _text(copied, "digest", ""),
+                _text(copied, "source_ref", ""),
+                _text(copied, "input_digest", ""),
+            )
+        )
+    if action in {"reuse.verified", "reuse.incorrect"}:
+        return " ".join(
+            (
+                _text(copied, "outcome", ""),
+                _text(copied, "oracle_digest", ""),
+                _text(copied, "digest", ""),
             )
         )
     key = _DECISION.get(action, "")

@@ -284,6 +284,10 @@ class ReuseEvidence(DomainModel):
     approval_id: EntityId
     source_task_id: EntityId
     reuse_task_id: EntityId
+    input_digest: Digest
+    source_ref: str = Field(min_length=1)
+    oracle_digest: Digest
+    outcome: Literal["verified", "incorrect"]
 
     @model_validator(mode="after")
     def reuse_task_differs(self) -> Self:

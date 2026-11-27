@@ -7,6 +7,7 @@ and does not mark the in-repository fixtures official.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NoReturn
 
@@ -125,6 +126,29 @@ def load_revision(
 def revision_digest(record: RevisionRecord) -> str:
     """SHA-256 of the canonical revision. The digest is not one of the fields."""
     return seal(record.model_dump())[1]
+
+
+@dataclass(frozen=True)
+class FixtureMarks:
+    """Source ids and input digests from a corpus. Expected answers are omitted."""
+
+    source_ids: frozenset[str]
+    input_digests: frozenset[str]
+
+
+def fixture_marks(corpus: Path) -> FixtureMarks:
+    """Mark development and holdout inputs. The expected answers stay unread here."""
+    cases = _load(corpus / "holdout", "holdout") + _load(
+        corpus / "development", "development"
+    )
+    return FixtureMarks(
+        source_ids=frozenset(_text(case, "source_id") for case in cases),
+        input_digests=frozenset(
+            seal(case["input"])[1]
+            for case in cases
+            if isinstance(case.get("input"), dict)
+        ),
+    )
 
 
 def _load(root: Path, partition: str) -> list[dict[str, object]]:
