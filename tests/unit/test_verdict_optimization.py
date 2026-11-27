@@ -7,7 +7,14 @@ from dataclasses import replace
 import pytest
 
 from edi.domain.errors import DomainError
-from edi.evaluation.protocol import HOLDOUT_CASES, LATENCY_REPETITIONS, NET_CORRECT_GAIN
+from edi.evaluation.protocol import (
+    EVOLUTION_WALL_CLOCK_SECONDS,
+    HOLDOUT_CASES,
+    JOB_WALL_CLOCK_SECONDS,
+    LATENCY_JOBS,
+    LATENCY_REPETITIONS,
+    NET_CORRECT_GAIN,
+)
 from edi.evaluation.verdict import (
     CaseRow,
     LatencySample,
@@ -46,6 +53,44 @@ def test_two_regressions_fail_and_a_23_baseline_cannot_gain_two() -> None:
     report = _optimize(almost, "correctness")
     assert report.verdict == "FAIL"
     assert report.reasons == ("NO_MEASURABLE_IMPROVEMENT",)
+
+
+def test_floor_critical_failure_and_two_regressions_fail() -> None:
+    low = _paired(set(range(19)), set(range(21)))
+    assert _gain(low) == NET_CORRECT_GAIN
+    assert _optimize(low, "correctness").reasons == ("FAILED_HOLDOUT",)
+    critical = _paired(set(range(HOLDOUT_CASES)), set(range(1, HOLDOUT_CASES)))
+    assert critical[0].baseline_passed is True
+    assert critical[0].status == "failed"
+    assert _optimize(critical, "correctness").reasons == ("FAILED_CRITICAL_CASE",)
+    baseline = set(range(HOLDOUT_CASES)) - {8, 9, 10, 11}
+    candidate = set(range(HOLDOUT_CASES)) - {20, 21}
+    two = _paired(baseline, candidate)
+    assert _gain(two) >= NET_CORRECT_GAIN
+    assert _noncritical(two) == 2
+    assert _optimize(two, "correctness").reasons == ("REGRESSION",)
+
+
+def test_latency_misses_the_rule_and_does_not_fit_the_lifetime() -> None:
+    assert LATENCY_JOBS * JOB_WALL_CLOCK_SECONDS > EVOLUTION_WALL_CLOCK_SECONDS
+    cases = _paired(set(range(HOLDOUT_CASES - 2)), set(range(HOLDOUT_CASES)))
+    assert _optimize(cases, "latency", timings=_samples(200, 180)).reasons == (
+        "NO_MEASURABLE_IMPROVEMENT",
+    )
+    uneven = tuple(
+        LatencySample(
+            f"case-{index:02d}",
+            (200, 200, 200),
+            (100, 100, 100) if index < 17 else (400, 400, 400),
+        )
+        for index in range(HOLDOUT_CASES)
+    )
+    assert _optimize(cases, "latency", timings=uneven).reasons == (
+        "NO_MEASURABLE_IMPROVEMENT",
+    )
+    assert _optimize(
+        cases, "latency", timings=_samples(200, 140), over_lifetime=True
+    ).reasons == ("BUDGET_EXCEEDED",)
 
 
 def test_latency_samples_and_a_relabelled_metric() -> None:

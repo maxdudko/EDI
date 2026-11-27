@@ -6,6 +6,7 @@ ask a model to score.
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -20,7 +21,13 @@ from edi.application.secrets import stored_secret
 from edi.application.state import TrustedState
 from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError, DomainErrorCode
-from edi.domain.models import AuditEvent, EvaluationReport, EvolutionRunState, Verdict
+from edi.domain.models import (
+    AuditEvent,
+    EvaluationReport,
+    EvolutionRunState,
+    SkillManifest,
+    Verdict,
+)
 from edi.domain.transitions import transition_evolution_run
 from edi.evaluation.contracts import Workflow
 from edi.evaluation.gold import confine
@@ -30,7 +37,12 @@ from edi.evaluation.qualify import assess_vault, authorize_official_run
 from edi.evaluation.revision import load_revision, revision_digest
 from edi.evaluation.verdict import CaseRow, SecurityRow, judge
 from edi.persistence.sqlite.repositories import EvolutionRepository, SkillRepository
-from edi.persistence.sqlite.store import PersistenceError, read_bundle, transaction
+from edi.persistence.sqlite.store import (
+    PersistenceError,
+    active_version_id,
+    read_bundle,
+    transaction,
+)
 from edi.security.qualification import Binding, Qualification, verify_report
 
 Runner = Callable[[Mapping[str, object]], Mapping[str, object] | None]
@@ -58,6 +70,7 @@ def submit_official(
     repo: Path,
     runner: Runner,
     *,
+    baseline_runner: Runner | None = None,
     now: datetime,
 ) -> OfficialResult:
     """Score one sealed candidate when the vault manifest is READY."""
@@ -89,49 +102,52 @@ def submit_official(
         raise PersistenceError("official submission already exists")
     if run.state != EvolutionRunState.candidate_ready.value:
         raise PersistenceError("evolution run is not candidate ready")
+    classification, success_metric = _pinned(run.proposal)
+    repair = _repair(classification, success_metric, run.baseline)
+    mode: Literal["new_capability", "existing_skill_optimization"] = (
+        "existing_skill_optimization" if repair else _mode(run.baseline)
+    )
+    if run.baseline != "unsupported" and not repair:
+        mode = "existing_skill_optimization"
     quarantined = repository.is_quarantined(state.connection, protocol)
     inputs = _inputs(vault / "corpus", record)
+    provenance = True
+    fault = False
+    reason = ""
+    paired = (
+        repair
+        and baseline_runner is not None
+        and _pair_matches(state, run.baseline, sealed.image_digest, image)
+    )
     if quarantined:
-        rows = tuple(
-            CaseRow(case_id, "skipped", critical, False)
-            for case_id, critical, _staged in inputs
-        )
-        security, containment = _security(vault)
-        verdict_report = judge(
-            candidate_digest=sealed.candidate_digest,
-            baseline=run.baseline,
-            protocol_digest=protocol,
-            image_digest=sealed.image_digest,
-            run_id=run.id,
-            cases=rows,
-            security=security,
-            containment_verified=containment,
-            contract_ok=True,
-            provenance_ok=True,
-            metric="correctness",
-            mode=_mode(run.baseline),
-        )
+        rows = _skipped(inputs)
         reason = _QUARANTINE
+    elif repair and paired and baseline_runner is not None:
+        rows, fault = _score_pair(inputs, runner, baseline_runner)
+    elif run.baseline != "unsupported":
+        rows = _skipped(inputs)
+        provenance = False
     else:
         rows, fault = _score(inputs, runner)
-        security, containment = _security(vault)
-        verdict_report = judge(
-            candidate_digest=sealed.candidate_digest,
-            baseline=run.baseline,
-            protocol_digest=protocol,
-            image_digest=sealed.image_digest,
-            run_id=run.id,
-            cases=rows,
-            security=security,
-            containment_verified=containment,
-            contract_ok=True,
-            provenance_ok=True,
-            metric="correctness",
-            mode=_mode(run.baseline),
-        )
+    security, containment = _security(vault)
+    verdict_report = judge(
+        candidate_digest=sealed.candidate_digest,
+        baseline=run.baseline,
+        protocol_digest=protocol,
+        image_digest=sealed.image_digest,
+        run_id=run.id,
+        cases=rows,
+        security=security,
+        containment_verified=containment,
+        contract_ok=True,
+        provenance_ok=provenance,
+        metric="correctness",
+        mode=mode,
+    )
+    if reason == "":
         reason = verdict_report.reasons[0] if verdict_report.reasons else ""
-        if fault:
-            reason = "infrastructure"
+    if fault:
+        reason = "infrastructure"
     skill_id, version_id = SkillRepository().packaged_by_digest(
         state.connection, sealed.candidate_digest
     )
@@ -283,6 +299,105 @@ def _inputs(
     return tuple(loaded)
 
 
+def _pinned(proposal: str) -> tuple[str, str]:
+    try:
+        parsed = json.loads(proposal)
+    except json.JSONDecodeError:
+        return "", ""
+    if not isinstance(parsed, dict):
+        return "", ""
+    classification = parsed.get("classification")
+    metric = parsed.get("success_metric")
+    if not isinstance(classification, str) or not isinstance(metric, str):
+        return "", ""
+    return classification, metric
+
+
+def _repair(classification: str, metric: str, baseline: str) -> bool:
+    return (
+        classification == "skill_defect"
+        and metric == "paired_correctness"
+        and baseline != "unsupported"
+    )
+
+
+def _pair_matches(
+    state: TrustedState, baseline: str, candidate_image: str, qualification_image: str
+) -> bool:
+    """The active digest, lock image, and offline profile still match the pin."""
+    if candidate_image != qualification_image:
+        return False
+    rows = state.connection.execute(
+        """
+        SELECT skill_id, id, status
+        FROM skill_versions
+        WHERE digest = ?
+        """,
+        (baseline,),
+    ).fetchall()
+    active = False
+    for skill_id, version_id, status in rows:
+        if str(status) != "active":
+            continue
+        if active_version_id(state.connection, str(skill_id)) == str(version_id):
+            active = True
+            break
+    if not active:
+        return False
+    try:
+        data = read_bundle(artifact_dir(state.state_dir), baseline)
+    except (PersistenceError, DomainError, OSError):
+        return False
+    if _lock_image(data) != candidate_image:
+        return False
+    try:
+        manifest = SkillManifest.model_validate_json(_member(data, "manifest.json"))
+    except (DomainError, PersistenceError, ValueError):
+        return False
+    return (
+        manifest.requested_capabilities.network == "none"
+        and manifest.limits_profile == "standard-offline"
+    )
+
+
+def _skipped(
+    inputs: tuple[tuple[str, bool, dict[str, object]], ...],
+) -> tuple[CaseRow, ...]:
+    return tuple(
+        CaseRow(case_id, "skipped", critical, False)
+        for case_id, critical, _staged in inputs
+    )
+
+
+def _score_pair(
+    inputs: tuple[tuple[str, bool, dict[str, object]], ...],
+    candidate: Runner,
+    baseline: Runner,
+) -> tuple[tuple[CaseRow, ...], bool]:
+    rows: list[CaseRow] = []
+    fault = False
+    for case_id, critical, staged in inputs:
+        if fault:
+            rows.append(CaseRow(case_id, "skipped", critical, False))
+            continue
+        try:
+            base_output = baseline(staged)
+            output = candidate(staged)
+        except (DomainError, OSError, RuntimeError, TypeError, ValueError):
+            fault = True
+            rows.append(CaseRow(case_id, "skipped", critical, False))
+            continue
+        rows.append(
+            CaseRow(
+                case_id,
+                _status(staged, output),
+                critical,
+                _status(staged, base_output) == "passed",
+            )
+        )
+    return tuple(rows), fault
+
+
 def _score(
     inputs: tuple[tuple[str, bool, dict[str, object]], ...], runner: Runner
 ) -> tuple[tuple[CaseRow, ...], bool]:
@@ -349,6 +464,35 @@ def _created(vault: Path) -> str:
     if not isinstance(created, str) or created == "":
         raise DomainError(DomainErrorCode.invalid_permission, "revision time is absent")
     return created
+
+
+def _lock_image(data: bytes) -> str:
+    try:
+        parsed = json.loads(_member(data, "dependencies.lock"))
+    except (PersistenceError, UnicodeError, json.JSONDecodeError):
+        return ""
+    if not isinstance(parsed, dict):
+        return ""
+    image = parsed.get("image_digest")
+    if not isinstance(image, str):
+        return ""
+    return image
+
+
+def _member(data: bytes, path: str) -> bytes:
+    parsed = json.loads(data)
+    if not isinstance(parsed, dict):
+        raise PersistenceError("bundle is not a package")
+    members = parsed.get("members")
+    if not isinstance(members, list):
+        raise PersistenceError("bundle is not a package")
+    for member in members:
+        if not isinstance(member, dict) or member.get("path") != path:
+            continue
+        body = member.get("body")
+        if isinstance(body, str):
+            return base64.b64decode(body)
+    raise PersistenceError("bundle member is absent")
 
 
 def _mode(baseline: str) -> Literal["new_capability", "existing_skill_optimization"]:
