@@ -1,6 +1,6 @@
 """Run the development loop for one approved experiment.
 
-Generated source is not executed here. The run stays in generating.
+Generated source is not executed here. A halt cancels the run. A budget stop leaves it generating.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
+from edi.application.evolution import cancel_evolution, load_usage, save_usage
 from edi.application.paths import ensure_private_directory
 from edi.application.secrets import stored_secret
 from edi.application.state import TrustedState
@@ -71,11 +72,13 @@ def generate_candidate(
     clock: Callable[[], datetime] | None = None,
     halt: Callable[[], bool] | None = None,
 ) -> GenerationResult:
-    """Generate at most three packages. A stop leaves the run generating."""
+    """Generate at most three packages. Spend stays on the run."""
     run = _ready(state, run_id, now)
-    budget = ledger if ledger is not None else Ledger(BudgetScope.evolution)
-    if budget.scope is not BudgetScope.evolution:
+    if ledger is not None and ledger.scope is not BudgetScope.evolution:
         raise PersistenceError("ledger scope is not evolution")
+    budget = load_usage(state, run.id)
+    if ledger is not None:
+        budget.absorb(ledger)
     ceiling = TokenCeiling(
         EVOLUTION_CAPS.input_tokens // EVOLUTION_CAPS.calls,
         EVOLUTION_CAPS.output_tokens // EVOLUTION_CAPS.calls,
@@ -104,12 +107,16 @@ def generate_candidate(
                 halt=halt,
             )
         except SendStopped:
+            save_usage(state, run.id, budget)
+            cancel_evolution(state, run.id, now=now)
             _stopped(state, run, "cancelled", now)
             return _result(state, run.id, "cancelled", None)
         except BudgetStop as exc:
+            save_usage(state, run.id, budget)
             _stopped(state, run, exc.reason, now)
             return _result(state, run.id, exc.reason, None)
         except ModelError:
+            save_usage(state, run.id, budget)
             _record(state, run, completed + 1, "model_output_invalid", workflow, now)
             if completed + 1 >= EVOLUTION_ATTEMPTS:
                 return _result(state, run.id, "model_output_invalid", None)
@@ -119,10 +126,12 @@ def generate_candidate(
             write_members(root / f"attempt-{completed + 1}", files)
             package = validate_package(pack_members(files), image)
         except (DomainError, UnicodeError, OSError):
+            save_usage(state, run.id, budget)
             _record(state, run, completed + 1, "package_rejected", workflow, now)
             if completed + 1 >= EVOLUTION_ATTEMPTS:
                 return _result(state, run.id, "package_rejected", None)
             continue
+        save_usage(state, run.id, budget)
         _record(state, run, completed + 1, "package_valid", workflow, now)
         return _result(state, run.id, "package_valid", package.digest)
 

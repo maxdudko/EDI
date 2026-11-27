@@ -283,6 +283,10 @@ def test_install_command_prints_the_digest(
         expires_at=FAR,
     )
     digest = _digest(state)
+    state.connection.execute(
+        "UPDATE evolution_runs SET deadline = ? WHERE id = ?",
+        (FAR.isoformat(), run_id),
+    )
     state_dir = state.state_dir
     state.close()
     code = main(

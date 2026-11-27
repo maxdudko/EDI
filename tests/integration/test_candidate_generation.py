@@ -234,7 +234,7 @@ def _assert_stopped(
     )
     assert transport.calls == 0
     assert result.reason == reason
-    assert result.state == "generating"
+    assert result.state == ("cancelled" if reason == "cancelled" else "generating")
     assert result.package_digest is None
 
 

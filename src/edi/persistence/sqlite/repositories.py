@@ -1814,6 +1814,30 @@ class EvolutionRepository:
             (parse_digest(protocol_digest), _stamp(recorded_at)),
         )
 
+    def usage_text(self, connection: sqlite3.Connection, run_id: str) -> str:
+        row = connection.execute(
+            "SELECT usage FROM evolution_runs WHERE id = ?",
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("evolution run is missing")
+        return str(row[0])
+
+    def save_usage(
+        self, connection: sqlite3.Connection, run_id: str, text: str
+    ) -> None:
+        _canonical(text)
+        cursor = connection.execute(
+            """
+            UPDATE evolution_runs
+            SET usage = ?
+            WHERE id = ?
+            """,
+            (text, parse_entity_id(run_id)),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("evolution run is missing")
+
 
 def _sealed(text: str, digest: str) -> None:
     _canonical(text)

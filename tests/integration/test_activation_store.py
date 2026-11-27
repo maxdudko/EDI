@@ -68,6 +68,7 @@ def test_connection_pragmas_and_migration_apply_once(tmp_path: Path) -> None:
         "0010_candidate_seals.sql",
         "0011_official_submissions.sql",
         "0012_capability_gains.sql",
+        "0013_evolution_usage.sql",
     )
     apply_migrations(connection, MIGRATIONS)
     assert applied_migrations(connection) == (
@@ -83,6 +84,7 @@ def test_connection_pragmas_and_migration_apply_once(tmp_path: Path) -> None:
         "0010_candidate_seals.sql",
         "0011_official_submissions.sql",
         "0012_capability_gains.sql",
+        "0013_evolution_usage.sql",
     )
 
     reopened = open_connection(database)

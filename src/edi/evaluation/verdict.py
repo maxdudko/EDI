@@ -312,6 +312,8 @@ def _decide(
         return _fail("SECURITY_VIOLATION")
     if cost_status == "unknown":
         return _inconclusive("METERING_UNKNOWN")
+    if over_lifetime:
+        return _inconclusive("BUDGET_EXCEEDED")
     if not containment_verified or any(row.status == "unverified" for row in security):
         return _inconclusive("ISOLATION_UNVERIFIED")
     if not provenance_ok:

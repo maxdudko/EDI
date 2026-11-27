@@ -107,6 +107,9 @@ def open_state(
             from edi.application.activation import finish_committed_runs
 
             finish_committed_runs(trusted, now=moment)
+            from edi.application.evolution import expire_promotion_waits
+
+            expire_promotion_waits(trusted, now=moment)
         except Exception:
             connection.close()
             raise

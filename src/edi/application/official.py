@@ -16,6 +16,7 @@ from typing import Literal
 from uuid import uuid4
 
 from edi.application.catalog import artifact_dir
+from edi.application.evolution import cancel_evolution, load_usage, note_deadline
 from edi.application.reports import ReportContext, record_evaluation
 from edi.application.secrets import stored_secret
 from edi.application.state import TrustedState
@@ -34,7 +35,7 @@ from edi.evaluation.gold import confine
 from edi.evaluation.oracle import evaluate
 from edi.evaluation.protocol import HOLDOUT_CASES, SECURITY_CATEGORIES
 from edi.evaluation.qualify import assess_vault, authorize_official_run
-from edi.evaluation.revision import load_revision, revision_digest
+from edi.evaluation.revision import holdout_expected, load_revision, revision_digest
 from edi.evaluation.verdict import CaseRow, SecurityRow, judge
 from edi.persistence.sqlite.repositories import EvolutionRepository, SkillRepository
 from edi.persistence.sqlite.store import (
@@ -72,6 +73,7 @@ def submit_official(
     *,
     baseline_runner: Runner | None = None,
     now: datetime,
+    halt: Callable[[], bool] | None = None,
 ) -> OfficialResult:
     """Score one sealed candidate when the vault manifest is READY."""
     readiness = assess_vault(vault, repo)
@@ -81,7 +83,7 @@ def submit_official(
     if run.edi_instance_id != state.identity.id:
         raise PersistenceError("evolution run instance does not match")
     sealed = repository.get_seal(state.connection, run.id)
-    read_bundle(artifact_dir(state.state_dir), sealed.candidate_digest)
+    bundle = read_bundle(artifact_dir(state.state_dir), sealed.candidate_digest)
     binding = _binding(vault)
     image = binding.image_digest.removeprefix("sha256:")
     if image != sealed.image_digest:
@@ -102,6 +104,13 @@ def submit_official(
         raise PersistenceError("official submission already exists")
     if run.state != EvolutionRunState.candidate_ready.value:
         raise PersistenceError("evolution run is not candidate ready")
+    if _halted(halt):
+        cancel_evolution(state, run.id, now=now)
+        return _cancelled(run.id, sealed.candidate_digest)
+    if _leaks(bundle, vault / "corpus"):
+        quarantine_protocol(state, protocol, now=now)
+    usage = load_usage(state, run.id)
+    past_deadline = note_deadline(state, run, now)
     classification, success_metric = _pinned(run.proposal)
     repair = _repair(classification, success_metric, run.baseline)
     mode: Literal["new_capability", "existing_skill_optimization"] = (
@@ -114,6 +123,7 @@ def submit_official(
     provenance = True
     fault = False
     reason = ""
+    cost_status: Literal["known", "unknown"] = "unknown" if usage.blocked else "known"
     paired = (
         repair
         and baseline_runner is not None
@@ -122,13 +132,21 @@ def submit_official(
     if quarantined:
         rows = _skipped(inputs)
         reason = _QUARANTINE
+    elif past_deadline or usage.blocked:
+        rows = _skipped(inputs)
     elif repair and paired and baseline_runner is not None:
-        rows, fault = _score_pair(inputs, runner, baseline_runner)
+        rows, fault, halted = _score_pair(inputs, runner, baseline_runner, halt)
+        if halted:
+            cancel_evolution(state, run.id, now=now)
+            return _cancelled(run.id, sealed.candidate_digest)
     elif run.baseline != "unsupported":
         rows = _skipped(inputs)
         provenance = False
     else:
-        rows, fault = _score(inputs, runner)
+        rows, fault, halted = _score(inputs, runner, halt)
+        if halted:
+            cancel_evolution(state, run.id, now=now)
+            return _cancelled(run.id, sealed.candidate_digest)
     security, containment = _security(vault)
     verdict_report = judge(
         candidate_digest=sealed.candidate_digest,
@@ -143,6 +161,8 @@ def submit_official(
         provenance_ok=provenance,
         metric="correctness",
         mode=mode,
+        cost_status=cost_status,
+        over_lifetime=past_deadline,
     )
     if reason == "":
         reason = verdict_report.reasons[0] if verdict_report.reasons else ""
@@ -167,7 +187,7 @@ def submit_official(
             qualification_ref="evaluator-vault",
             task_id=run.task_id,
             model_ref=run.model_ref,
-            usage_status="estimated",
+            usage_status="unknown" if usage.blocked else "estimated",
             estimated_usd="0",
             candidate_attempts=sealed.attempt_count,
             readiness=readiness,
@@ -264,6 +284,42 @@ def quarantine_protocol(
             ),
             secret=stored_secret(state.state_dir),
         )
+
+
+def _cancelled(run_id: str, candidate_digest: str) -> OfficialResult:
+    return OfficialResult(
+        run_id, "cancelled", "cancelled", 0, 0, "", candidate_digest, "cancelled"
+    )
+
+
+def _halted(halt: Callable[[], bool] | None) -> bool:
+    return halt is not None and halt()
+
+
+def _leaks(data: bytes, corpus: Path) -> bool:
+    text = _bundle_text(data)
+    return any(answer in text for answer in holdout_expected(corpus) if answer != "")
+
+
+def _bundle_text(data: bytes) -> str:
+    parsed = json.loads(data)
+    if not isinstance(parsed, dict):
+        return ""
+    members = parsed.get("members")
+    if not isinstance(members, list):
+        return ""
+    parts: list[str] = []
+    for member in members:
+        if not isinstance(member, dict):
+            continue
+        body = member.get("body")
+        if not isinstance(body, str):
+            continue
+        try:
+            parts.append(base64.b64decode(body).decode("utf-8"))
+        except (UnicodeError, ValueError):
+            continue
+    return "\n".join(parts)
 
 
 def _inputs(
@@ -373,10 +429,13 @@ def _score_pair(
     inputs: tuple[tuple[str, bool, dict[str, object]], ...],
     candidate: Runner,
     baseline: Runner,
-) -> tuple[tuple[CaseRow, ...], bool]:
+    halt: Callable[[], bool] | None,
+) -> tuple[tuple[CaseRow, ...], bool, bool]:
     rows: list[CaseRow] = []
     fault = False
     for case_id, critical, staged in inputs:
+        if _halted(halt):
+            return tuple(rows), fault, True
         if fault:
             rows.append(CaseRow(case_id, "skipped", critical, False))
             continue
@@ -395,15 +454,19 @@ def _score_pair(
                 _status(staged, base_output) == "passed",
             )
         )
-    return tuple(rows), fault
+    return tuple(rows), fault, False
 
 
 def _score(
-    inputs: tuple[tuple[str, bool, dict[str, object]], ...], runner: Runner
-) -> tuple[tuple[CaseRow, ...], bool]:
+    inputs: tuple[tuple[str, bool, dict[str, object]], ...],
+    runner: Runner,
+    halt: Callable[[], bool] | None,
+) -> tuple[tuple[CaseRow, ...], bool, bool]:
     rows: list[CaseRow] = []
     fault = False
     for case_id, critical, staged in inputs:
+        if _halted(halt):
+            return tuple(rows), fault, True
         if fault:
             rows.append(CaseRow(case_id, "skipped", critical, False))
             continue
@@ -414,7 +477,7 @@ def _score(
             rows.append(CaseRow(case_id, "skipped", critical, False))
             continue
         rows.append(CaseRow(case_id, _status(staged, output), critical, False))
-    return tuple(rows), fault
+    return tuple(rows), fault, False
 
 
 def _status(

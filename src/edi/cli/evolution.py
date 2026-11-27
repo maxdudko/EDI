@@ -11,7 +11,11 @@ from pathlib import Path
 
 from edi.application.activation import install_candidate
 from edi.application.config import ConfigError
-from edi.application.evolution import decide_experiment, review_experiment
+from edi.application.evolution import (
+    cancel_evolution,
+    decide_experiment,
+    review_experiment,
+)
 from edi.application.identity import IdentityError, identity_path
 from edi.application.paths import LayoutError, config_dir, migration_dir, state_dir
 from edi.application.reuse import reuse_promoted
@@ -59,6 +63,9 @@ def register_evolution(
     reuse.add_argument("--source", required=True)
     reuse.add_argument("--vault", type=Path, required=True)
     _locations(reuse)
+    cancel = sub.add_parser("cancel", help="Cancel an open evolution run.")
+    cancel.add_argument("run_id")
+    _locations(cancel)
 
 
 def evolution_command(args: argparse.Namespace) -> int:
@@ -192,6 +199,16 @@ def _dispatch(args: argparse.Namespace, opened: TrustedState, state: Path) -> in
             ),
             args.json,
             reused_payload,
+        )
+        return 0
+    if command == "cancel":
+        cancelled = cancel_evolution(opened, str(args.run_id), now=_now())
+        cancelled_payload = {"run_id": cancelled.id, "state": cancelled.state}
+        _emit(
+            state,
+            f"run_id: {cancelled.id}\nstate: {cancelled.state}\n",
+            args.json,
+            cancelled_payload,
         )
         return 0
     return _fail(state, "evolution command is not recognized")

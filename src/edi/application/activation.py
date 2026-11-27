@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from edi.application.baseline import load_baseline
 from edi.application.catalog import artifact_dir
+from edi.application.evolution import expire_promotion_waits, note_deadline
 from edi.application.promotion import capability_digest, domain_pass, promote
 from edi.application.reports import RecordedReport, load_report
 from edi.application.secrets import stored_secret
@@ -65,6 +66,9 @@ def install_candidate(
     run = repository.get_run(state.connection, run_id)
     if run.edi_instance_id != state.identity.id:
         raise PersistenceError("evolution run instance does not match")
+    if note_deadline(state, run, now):
+        expire_promotion_waits(state, now=now)
+        raise PersistenceError("evolution deadline passed")
     approval = PromotionRepository().promotion_for_run(state.connection, run.id)
     if approval is not None and (
         approval.consumed_at is not None or approval.expires_at <= now

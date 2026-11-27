@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from edi.application.catalog import artifact_dir
+from edi.application.evolution import note_deadline
 from edi.application.promotion import capability_digest
 from edi.application.secrets import stored_secret
 from edi.application.state import TrustedState
@@ -59,6 +60,8 @@ def seal_candidate(
         raise PersistenceError("evolution run instance does not match")
     if run.state != EvolutionRunState.generating.value:
         raise PersistenceError("evolution run is not generating")
+    if note_deadline(state, run, now):
+        raise PersistenceError("evolution deadline passed")
     attempt = repository.valid_attempt(state.connection, run.id)
     files = _read_attempt(state.state_dir, run.id, attempt)
     package = validated_members(files, image)

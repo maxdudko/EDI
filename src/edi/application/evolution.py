@@ -33,6 +33,7 @@ from edi.evolution.proposal import (
     proposal_digest,
     protocol_target_digest,
 )
+from edi.model_gateway.budget import BudgetScope, Ledger
 from edi.persistence.sqlite.repositories import (
     EvolutionRepository,
     StoredEvolutionRun,
@@ -41,6 +42,15 @@ from edi.persistence.sqlite.repositories import (
 from edi.persistence.sqlite.store import PersistenceError, transaction
 
 _EXPECTED: Literal["generate-skill"] = "generate-skill"
+_CANCELLABLE = frozenset(
+    {
+        EvolutionRunState.awaiting_experiment_approval.value,
+        EvolutionRunState.generating.value,
+        EvolutionRunState.candidate_ready.value,
+        EvolutionRunState.evaluating.value,
+        EvolutionRunState.awaiting_promotion_approval.value,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -216,6 +226,135 @@ def decide_experiment(
     return _approve(state, run, expires_at, now)
 
 
+def cancel_evolution(
+    state: TrustedState, run_id: str, *, now: datetime
+) -> StoredEvolutionRun:
+    """Move an open run to cancelled. The active pointer stays unchanged."""
+    repository = EvolutionRepository()
+    run = _owned(state, run_id)
+    if run.state not in _CANCELLABLE:
+        raise DomainError(
+            DomainErrorCode.invalid_transition,
+            "evolution run cannot be cancelled",
+        )
+    with transaction(state.connection):
+        current = repository.get_run(state.connection, run.id)
+        target = transition_evolution_run(
+            current.state, EvolutionRunState.cancelled, "operator"
+        )
+        repository.update_state(state.connection, run.id, current.state, target.value)
+        state.audit.append(
+            state.connection,
+            _event(
+                state,
+                "evolution.decided",
+                "operator",
+                run.id,
+                run.task_id,
+                now,
+                {
+                    "approval_id": "",
+                    "decision": "cancelled",
+                    "run_id": run.id,
+                    "state": target.value,
+                },
+            ),
+            secret=stored_secret(state.state_dir),
+        )
+    return repository.get_run(state.connection, run.id)
+
+
+def load_usage(state: TrustedState, run_id: str) -> Ledger:
+    """Return the spend already stored for this run."""
+    text = EvolutionRepository().usage_text(state.connection, run_id)
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise PersistenceError("evolution usage is unreadable") from exc
+    if not isinstance(parsed, dict):
+        raise PersistenceError("evolution usage is unreadable")
+    try:
+        return Ledger.restore(BudgetScope.evolution, parsed)
+    except ValueError as exc:
+        raise PersistenceError("evolution usage is unreadable") from exc
+
+
+def save_usage(state: TrustedState, run_id: str, ledger: Ledger) -> None:
+    """Store the run's counters. A task ledger cannot be saved here."""
+    if ledger.scope is not BudgetScope.evolution:
+        raise PersistenceError("ledger scope is not evolution")
+    text = canonical_bytes(ledger.snapshot()).decode("utf-8")
+    with transaction(state.connection):
+        EvolutionRepository().save_usage(state.connection, run_id, text)
+
+
+def note_deadline(state: TrustedState, run: StoredEvolutionRun, now: datetime) -> bool:
+    """Record one stop when the run deadline has passed. The pointer stays put."""
+    if now <= run.deadline:
+        return False
+    if state.audit.recorded(state.connection, "evolution.stopped", run.id):
+        return True
+    with transaction(state.connection):
+        state.audit.append(
+            state.connection,
+            _event(
+                state,
+                "evolution.stopped",
+                "application",
+                run.id,
+                run.task_id,
+                now,
+                {"reason": "over_cap"},
+            ),
+            secret=stored_secret(state.state_dir),
+        )
+    return True
+
+
+def expire_promotion_waits(state: TrustedState, *, now: datetime) -> tuple[str, ...]:
+    """Expire promotion waits whose deadline has passed. The pointer stays put."""
+    repository = EvolutionRepository()
+    waiting = [
+        run
+        for run in repository.list_in_state(
+            state.connection, EvolutionRunState.awaiting_promotion_approval.value
+        )
+        if run.edi_instance_id == state.identity.id and run.deadline <= now
+    ]
+    if not waiting:
+        return ()
+    expired: list[str] = []
+    with transaction(state.connection):
+        for run in waiting:
+            current = repository.get_run(state.connection, run.id)
+            if (
+                current.state != EvolutionRunState.awaiting_promotion_approval.value
+                or current.deadline > now
+            ):
+                continue
+            target = transition_evolution_run(
+                current.state, EvolutionRunState.expired, "host_recovery"
+            )
+            repository.update_state(
+                state.connection, run.id, current.state, target.value
+            )
+            state.audit.append(
+                state.connection,
+                _event(
+                    state,
+                    "evolution.stopped",
+                    "host_recovery",
+                    run.id,
+                    run.task_id,
+                    now,
+                    {"reason": "over_cap"},
+                ),
+                secret=stored_secret(state.state_dir),
+            )
+            expired.append(run.id)
+    return tuple(expired)
+
+
 def _approve(
     state: TrustedState,
     run: StoredEvolutionRun,
@@ -373,7 +512,7 @@ def _match_stored_proposal(state: TrustedState, proposal: ImprovementProposal) -
 def _event(
     state: TrustedState,
     action: str,
-    actor: Literal["application", "operator"],
+    actor: Literal["application", "operator", "host_recovery"],
     run_id: str,
     task_id: str,
     now: datetime,

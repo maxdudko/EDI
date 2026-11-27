@@ -8,6 +8,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from edi.application.catalog import artifact_dir, grant_promotion
+from edi.application.evolution import expire_promotion_waits, note_deadline
 from edi.application.secrets import stored_secret
 from edi.application.state import TrustedState
 from edi.domain.canonical import canonical_bytes
@@ -120,6 +121,9 @@ def decide_promotion(
     run = repository.get_run(state.connection, run_id)
     if run.edi_instance_id != state.identity.id:
         raise PersistenceError("evolution run instance does not match")
+    if note_deadline(state, run, now):
+        expire_promotion_waits(state, now=now)
+        raise PersistenceError("evolution deadline passed")
     if run.state != EvolutionRunState.awaiting_promotion_approval.value:
         raise DomainError(
             DomainErrorCode.ineligible_promotion,
