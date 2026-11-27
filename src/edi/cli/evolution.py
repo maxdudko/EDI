@@ -12,6 +12,7 @@ from edi.application.config import ConfigError
 from edi.application.evolution import decide_experiment, review_experiment
 from edi.application.identity import IdentityError, identity_path
 from edi.application.paths import LayoutError, config_dir, migration_dir, state_dir
+from edi.application.review import CandidateReview, decide_promotion, review_candidate
 from edi.application.secrets import mask_text, stored_secret
 from edi.application.state import TrustedState, open_state
 from edi.domain.canonical import canonical_bytes
@@ -34,6 +35,15 @@ def register_evolution(
     decide.add_argument("--deny", action="store_true")
     decide.add_argument("--expires-at", type=_aware, default=None)
     _locations(decide)
+    report = sub.add_parser("report", help="Show the sealed evaluation review.")
+    report.add_argument("run_id")
+    _locations(report)
+    promote = sub.add_parser("promote", help="Approve or deny promotion.")
+    promote.add_argument("run_id")
+    promote.add_argument("--approve", action="store_true")
+    promote.add_argument("--deny", action="store_true")
+    promote.add_argument("--expires-at", type=_aware, default=None)
+    _locations(promote)
 
 
 def evolution_command(args: argparse.Namespace) -> int:
@@ -96,7 +106,50 @@ def _dispatch(args: argparse.Namespace, opened: TrustedState, state: Path) -> in
         payload = {"run_id": run.id, "state": run.state}
         _emit(state, f"run_id: {run.id}\nstate: {run.state}\n", args.json, payload)
         return 0
+    if command == "report":
+        candidate = review_candidate(opened, str(args.run_id))
+        candidate_payload = _candidate_payload(candidate)
+        _emit(state, _review_text(candidate_payload), args.json, candidate_payload)
+        return 0
+    if command == "promote":
+        approved = bool(args.approve)
+        denied = bool(args.deny)
+        if approved == denied:
+            return _fail(state, "choose approve or deny")
+        decision = "approve" if approved else "deny"
+        expires_at = args.expires_at if isinstance(args.expires_at, datetime) else None
+        outcome = decide_promotion(
+            opened,
+            str(args.run_id),
+            decision,
+            actor="operator",
+            now=_now(),
+            expires_at=expires_at,
+        )
+        payload = {"outcome": outcome, "run_id": str(args.run_id)}
+        _emit(state, f"run_id: {args.run_id}\noutcome: {outcome}\n", args.json, payload)
+        return 0
     return _fail(state, "evolution command is not recognized")
+
+
+def _candidate_payload(review: CandidateReview) -> dict[str, object]:
+    return {
+        "baseline": review.baseline,
+        "candidate_digest": review.candidate_digest,
+        "changed": [item.sha256 for item in review.changed],
+        "estimated_usd": review.estimated_usd,
+        "failed": review.failed,
+        "filesystem_input": review.filesystem_input,
+        "filesystem_output": review.filesystem_output,
+        "introduced": [item.path for item in review.introduced],
+        "limitations": list(review.limitations),
+        "network": review.network,
+        "passed": review.passed,
+        "reason": review.reason,
+        "removed": [item.path for item in review.removed],
+        "run_id": review.run_id,
+        "verdict": review.verdict,
+    }
 
 
 def _review_text(payload: Mapping[str, object]) -> str:

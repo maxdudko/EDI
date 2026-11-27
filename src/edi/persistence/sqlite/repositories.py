@@ -917,6 +917,23 @@ class PromotionRepository:
             return None
         return _stored_approval(row)
 
+    def promotion_for_run(
+        self, connection: sqlite3.Connection, run_id: str
+    ) -> StoredApproval | None:
+        row = connection.execute(
+            f"""
+            SELECT {_APPROVAL_COLUMNS}
+            FROM approvals
+            WHERE run_id = ? AND kind = 'promotion'
+            ORDER BY rowid
+            LIMIT 1
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_approval(row)
+
     def consume(
         self, connection: sqlite3.Connection, approval_id: str, *, now: datetime
     ) -> None:
@@ -1125,6 +1142,23 @@ class ReportRepository:
             (parse_entity_id(version_id),),
         ).fetchall()
         return tuple(_stored_report(row) for row in rows)
+
+    def for_run(
+        self, connection: sqlite3.Connection, run_id: str
+    ) -> StoredReport | None:
+        row = connection.execute(
+            f"""
+            SELECT {_REPORT_COLUMNS}
+            FROM evaluation_reports
+            WHERE run_id = ?
+            ORDER BY rowid DESC
+            LIMIT 1
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_report(row)
 
     def move_version(
         self,
