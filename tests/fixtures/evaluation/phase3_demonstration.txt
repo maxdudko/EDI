@@ -1,0 +1,15 @@
+official workflow: w1
+w1 path: official evolution
+w2 path: manual oracle
+w3 path: manual oracle
+official gains: 1
+AC-01: tests/integration/test_evolution_demonstration.py::test_w1_cycle_links_one_vrcg_to_the_official_report
+AC-02: tests/integration/test_evolution_demonstration.py::test_w1_cycle_links_one_vrcg_to_the_official_report
+AC-03: tests/integration/test_evolution_demonstration.py::test_w1_cycle_links_one_vrcg_to_the_official_report
+AC-04: tests/integration/test_evolution_demonstration.py::test_w1_cycle_links_one_vrcg_to_the_official_report
+AC-05: tests/integration/test_evolution_demonstration.py::test_w1_cycle_links_one_vrcg_to_the_official_report
+AC-06: tests/integration/test_evolution_demonstration.py::test_w1_cycle_links_one_vrcg_to_the_official_report
+AC-07: tests/integration/test_evolution_demonstration.py::test_rollback_restores_the_prior_digest
+AC-08: tests/unit/test_job_spec.py
+AC-09: tests/integration/test_evolution_demonstration.py::test_w2_and_w3_are_manual_oracles
+AC-10: tests/integration/test_evolution_failure.py
