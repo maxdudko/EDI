@@ -1532,6 +1532,25 @@ class EvolutionRepository:
             raise PersistenceError("evolution run is missing")
         return _stored_run(row)
 
+    def list_in_state(
+        self, connection: sqlite3.Connection, state: str
+    ) -> tuple[StoredEvolutionRun, ...]:
+        """Return runs in one lifecycle state. The caller does not commit."""
+        current = EvolutionRunState(state).value
+        rows = connection.execute(
+            """
+            SELECT id, edi_instance_id, task_id, classification, baseline,
+                   proposal_digest, evidence_digest, protocol_digest, model_ref,
+                   workspace_grant_id, permission_digest, proposal, budget,
+                   deadline, state, created_at
+            FROM evolution_runs
+            WHERE state = ?
+            ORDER BY id
+            """,
+            (current,),
+        ).fetchall()
+        return tuple(_stored_run(row) for row in rows)
+
     def update_state(
         self,
         connection: sqlite3.Connection,

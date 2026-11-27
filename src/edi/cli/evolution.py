@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
+from edi.application.activation import install_candidate
 from edi.application.config import ConfigError
 from edi.application.evolution import decide_experiment, review_experiment
 from edi.application.identity import IdentityError, identity_path
@@ -44,6 +45,11 @@ def register_evolution(
     promote.add_argument("--deny", action="store_true")
     promote.add_argument("--expires-at", type=_aware, default=None)
     _locations(promote)
+    install = sub.add_parser("install", help="Install an approved candidate.")
+    install.add_argument("run_id")
+    install.add_argument("--vault", type=Path, required=True)
+    install.add_argument("--repo", type=Path, required=True)
+    _locations(install)
 
 
 def evolution_command(args: argparse.Namespace) -> int:
@@ -128,6 +134,30 @@ def _dispatch(args: argparse.Namespace, opened: TrustedState, state: Path) -> in
         )
         payload = {"outcome": outcome, "run_id": str(args.run_id)}
         _emit(state, f"run_id: {args.run_id}\noutcome: {outcome}\n", args.json, payload)
+        return 0
+    if command == "install":
+        installed = install_candidate(
+            opened,
+            str(args.run_id),
+            args.vault,
+            args.repo,
+            now=_now(),
+        )
+        installed_payload = {
+            "candidate_digest": installed.candidate_digest,
+            "run_id": installed.run_id,
+            "version_id": installed.version_id,
+        }
+        _emit(
+            state,
+            (
+                f"candidate_digest: {installed.candidate_digest}\n"
+                f"run_id: {installed.run_id}\n"
+                f"version_id: {installed.version_id}\n"
+            ),
+            args.json,
+            installed_payload,
+        )
         return 0
     return _fail(state, "evolution command is not recognized")
 

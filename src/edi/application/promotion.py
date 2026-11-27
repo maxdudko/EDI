@@ -17,10 +17,21 @@ from edi.application.reports import load_report
 from edi.application.state import TrustedState, recover_promotions
 from edi.domain.canonical import canonical_bytes, seal
 from edi.domain.errors import DomainError, DomainErrorCode
-from edi.domain.models import AuditEvent, EvaluationReport, SkillManifest, Verdict
-from edi.domain.transitions import SkillVersionState, transition_skill_version
+from edi.domain.models import (
+    AuditEvent,
+    EvaluationReport,
+    EvolutionRunState,
+    SkillManifest,
+    Verdict,
+)
+from edi.domain.transitions import (
+    SkillVersionState,
+    transition_evolution_run,
+    transition_skill_version,
+)
 from edi.evaluation.verdict import VerdictReport, accept_promotion
 from edi.persistence.sqlite.repositories import (
+    EvolutionRepository,
     PromotionRepository,
     StoredApproval,
     StoredAttempt,
@@ -118,10 +129,12 @@ def promote(
     skill_id: str,
     version_id: str,
     now: datetime,
+    evolution_run_id: str | None = None,
 ) -> None:
     """Consume one promotion approval and move the pointer in one transaction.
 
-    The report comes from the evaluator store, not from the caller.
+    The report comes from the evaluator store, not from the caller. When
+    ``evolution_run_id`` is set, that run becomes promoted in the same commit.
     """
     approval = _required(state, approval_id)
     stored = load_report(state, approval.report_digest)
@@ -152,8 +165,21 @@ def promote(
             "version is not awaiting approval",
         )
     accept_promotion(report, approval.report_digest, approval.candidate_digest)
+    if evolution_run_id is not None and report.run_id != evolution_run_id:
+        raise DomainError(
+            DomainErrorCode.digest_mismatch,
+            "report does not belong to this run",
+        )
     with TaskLease(state.state_dir, approval_id):
-        _commit(state, approval, report, skill_id, version_id, now)
+        _commit(
+            state,
+            approval,
+            report,
+            skill_id,
+            version_id,
+            now,
+            evolution_run_id=evolution_run_id,
+        )
 
 
 def _commit(
@@ -163,7 +189,19 @@ def _commit(
     skill_id: str,
     version_id: str,
     now: datetime,
+    *,
+    evolution_run_id: str | None,
 ) -> None:
+    if evolution_run_id is not None:
+        run = EvolutionRepository().get_run(state.connection, evolution_run_id)
+        if (
+            run.edi_instance_id != state.identity.id
+            or run.state != EvolutionRunState.awaiting_promotion_approval.value
+        ):
+            raise DomainError(
+                DomainErrorCode.invalid_transition,
+                "evolution run is not awaiting promotion",
+            )
     attempt_id = stage_promotion(
         state,
         approval_id=approval.id,
@@ -202,6 +240,8 @@ def _commit(
         repository.consume(state.connection, approval.id, now=now)
         repository.mark_attempt(state.connection, attempt_id, "committed")
         state.audit.append(state.connection, event)
+        if evolution_run_id is not None:
+            _mark_promoted(state, evolution_run_id, report, approval, now)
 
 
 def domain_pass(report: VerdictReport) -> EvaluationReport:
@@ -268,6 +308,52 @@ def _manifest(data: bytes) -> SkillManifest:
             break
         return SkillManifest.model_validate_json(base64.b64decode(body))
     raise PersistenceError("manifest is absent")
+
+
+def _mark_promoted(
+    state: TrustedState,
+    run_id: str,
+    report: VerdictReport,
+    approval: StoredApproval,
+    now: datetime,
+) -> None:
+    """Move the evolution run inside the caller's transaction. The bundle stays."""
+    repository = EvolutionRepository()
+    transition_evolution_run(
+        EvolutionRunState.awaiting_promotion_approval,
+        EvolutionRunState.promoted,
+        "operator",
+        report=domain_pass(report),
+        candidate_digest=report.candidate_digest,
+    )
+    repository.update_state(
+        state.connection,
+        run_id,
+        EvolutionRunState.awaiting_promotion_approval.value,
+        EvolutionRunState.promoted.value,
+    )
+    state.audit.append(state.connection, _promoted(state, run_id, approval, now))
+
+
+def _promoted(
+    state: TrustedState, run_id: str, approval: StoredApproval, now: datetime
+) -> AuditEvent:
+    evidence = {
+        "approval_id": approval.id,
+        "candidate_digest": approval.candidate_digest,
+        "report_digest": approval.report_digest,
+    }
+    return AuditEvent(
+        schema_version=1,
+        id=str(uuid4()),
+        edi_instance_id=state.identity.id,
+        actor="operator",
+        action="evolution.promoted",
+        target=run_id,
+        event_time=now,
+        task_id=None,
+        evidence=canonical_bytes(evidence).decode("utf-8"),
+    )
 
 
 def _event(state: TrustedState, approval: StoredApproval, now: datetime) -> AuditEvent:

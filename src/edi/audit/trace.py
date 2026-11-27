@@ -278,6 +278,8 @@ def _allowed(action: str) -> frozenset[str]:
         return frozenset({"protocol_digest"})
     if action == "evolution.promotion_denied":
         return frozenset({"candidate_digest", "verdict"})
+    if action == "evolution.promoted":
+        return frozenset({"approval_id", "candidate_digest", "report_digest"})
     return frozenset()
 
 
@@ -339,6 +341,14 @@ def _projected(action: str, copied: Mapping[str, object]) -> str:
     if action == "evolution.promotion_denied":
         return " ".join(
             (_text(copied, "verdict", ""), _text(copied, "candidate_digest", ""))
+        )
+    if action == "evolution.promoted":
+        return " ".join(
+            (
+                _text(copied, "candidate_digest", ""),
+                _text(copied, "report_digest", ""),
+                _text(copied, "approval_id", ""),
+            )
         )
     key = _DECISION.get(action, "")
     if key == "":
