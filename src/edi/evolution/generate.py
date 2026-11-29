@@ -10,14 +10,38 @@ from pathlib import Path
 from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError, DomainErrorCode
 from edi.domain.ids import parse_relative_path
-from edi.evaluation.contracts import Workflow
+from edi.evaluation.contracts import (
+    W1_INPUT_SCHEMA,
+    W1_OUTPUT_SCHEMA,
+    W1_PURPOSE,
+    Workflow,
+)
 from edi.evaluation.development import development_cases
 
-_REASONS = frozenset({"", "package_rejected", "model_output_invalid", "package_valid"})
+_REASONS = frozenset(
+    {
+        "",
+        "development_failed",
+        "model_output_invalid",
+        "package_rejected",
+        "package_valid",
+    }
+)
+_MEMBERS = (
+    "dependencies.lock",
+    "manifest.json",
+    "schema/input.json",
+    "schema/output.json",
+    "skill.py",
+    "tests/test_developer.py",
+)
 
 
-def build_prompt(workflow: Workflow, prior_reason: str) -> str:
-    """Serialize development inputs and one reason code. Expected answers stay out."""
+def build_prompt(workflow: Workflow, prior_reason: str, image_digest: str) -> str:
+    """Serialize the package contract and development inputs.
+
+    Expected answers stay out. The image digest is the host pin for the lock.
+    """
     if prior_reason not in _REASONS:
         prior_reason = ""
     inputs = [dict(case.case_input) for case in development_cases(workflow)]
@@ -26,9 +50,23 @@ def build_prompt(workflow: Workflow, prior_reason: str) -> str:
             DomainErrorCode.invalid_permission,
             "development fixtures are incomplete",
         )
-    return canonical_bytes({"inputs": inputs, "prior_reason": prior_reason}).decode(
-        "utf-8"
-    )
+    body: dict[str, object] = {
+        "entrypoint": "skill:run",
+        "filesystem_input": "read-only-staged",
+        "filesystem_output": "scratch-only",
+        "image_digest": image_digest,
+        "inputs": inputs,
+        "limits_profile": "standard-offline",
+        "members": list(_MEMBERS),
+        "network": "none",
+        "prior_reason": prior_reason,
+        "response": {"members": ["path", "text"], "schema_version": 1},
+        "runtime": "python",
+    }
+    if workflow is Workflow.w1:
+        body["purpose"] = W1_PURPOSE
+        body["schemas"] = {"input": W1_INPUT_SCHEMA, "output": W1_OUTPUT_SCHEMA}
+    return canonical_bytes(body).decode("utf-8")
 
 
 def member_texts(parsed: Mapping[str, str | int]) -> dict[str, str]:

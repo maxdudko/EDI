@@ -1,6 +1,7 @@
 """Run the development loop for one approved experiment.
 
-Generated source is not executed here. A halt cancels the run. A budget stop leaves it generating.
+A valid package is executed on the visible fixtures before it can be sealed.
+A halt cancels the run. A budget stop leaves it generating.
 """
 
 from __future__ import annotations
@@ -11,14 +12,16 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
+from edi.application.case_run import load_qualification, run_payload
 from edi.application.evolution import cancel_evolution, load_usage, save_usage
 from edi.application.paths import ensure_private_directory
 from edi.application.secrets import stored_secret
 from edi.application.state import TrustedState
 from edi.domain.canonical import canonical_bytes
-from edi.domain.errors import DomainError
+from edi.domain.errors import DomainError, DomainErrorCode
 from edi.domain.models import AuditEvent, EvolutionRunState
 from edi.evaluation.contracts import Workflow
+from edi.evaluation.development import development_cases
 from edi.evaluation.protocol import EVOLUTION_ATTEMPTS
 from edi.evolution.generate import (
     build_prompt,
@@ -43,8 +46,10 @@ from edi.model_gateway.budget import (
 )
 from edi.persistence.sqlite.repositories import EvolutionRepository, StoredEvolutionRun
 from edi.persistence.sqlite.store import PersistenceError, transaction
-from edi.skills.bundle import validate_package
+from edi.security.qualification import Binding, Qualification, verify_report
+from edi.skills.bundle import ValidatedPackage, validate_package
 from edi.skills.contract import ReviewedImage
+from edi.skills.execute import Runner
 
 
 @dataclass(frozen=True)
@@ -66,13 +71,26 @@ def generate_candidate(
     price: PriceSnapshot | None,
     secret: str,
     transport: ProviderTransport,
+    vault: Path,
     *,
     now: datetime,
     ledger: Ledger | None = None,
     clock: Callable[[], datetime] | None = None,
     halt: Callable[[], bool] | None = None,
+    sandbox: Runner | None = None,
 ) -> GenerationResult:
     """Generate at most three packages. Spend stays on the run."""
+    qualification, binding, traces = load_qualification(vault)
+    if not verify_report(qualification, binding, traces):
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "sandbox is not qualified",
+        )
+    if binding.image_digest != f"sha256:{image.image_digest}":
+        raise DomainError(
+            DomainErrorCode.digest_mismatch,
+            "qualification image does not match the reviewed image",
+        )
     run = _ready(state, run_id, now)
     if ledger is not None and ledger.scope is not BudgetScope.evolution:
         raise PersistenceError("ledger scope is not evolution")
@@ -90,7 +108,9 @@ def generate_candidate(
         if completed >= EVOLUTION_ATTEMPTS:
             raise PersistenceError("attempt limit reached")
         prompt = build_prompt(
-            workflow, repository.latest_reason(state.connection, run.id)
+            workflow,
+            repository.latest_reason(state.connection, run.id),
+            image.image_digest,
         )
         try:
             result = generate_members(
@@ -131,9 +151,52 @@ def generate_candidate(
             if completed + 1 >= EVOLUTION_ATTEMPTS:
                 return _result(state, run.id, "package_rejected", None)
             continue
+        if not _development_passed(
+            package,
+            qualification,
+            binding,
+            traces,
+            workflow,
+            root / "jobs" / str(completed + 1),
+            sandbox,
+        ):
+            save_usage(state, run.id, budget)
+            _record(state, run, completed + 1, "development_failed", workflow, now)
+            if completed + 1 >= EVOLUTION_ATTEMPTS:
+                return _result(state, run.id, "development_failed", None)
+            continue
         save_usage(state, run.id, budget)
         _record(state, run, completed + 1, "package_valid", workflow, now)
         return _result(state, run.id, "package_valid", package.digest)
+
+
+def _development_passed(
+    package: ValidatedPackage,
+    qualification: Qualification,
+    binding: Binding,
+    traces: dict[str, bytes],
+    workflow: Workflow,
+    root: Path,
+    sandbox: Runner | None,
+) -> bool:
+    """Run the visible fixtures. A mismatch returns false and no case detail."""
+    for index, case in enumerate(development_cases(workflow), start=1):
+        try:
+            execution = run_payload(
+                package,
+                qualification,
+                binding,
+                traces,
+                case.case_input,
+                root / f"{index:02d}",
+                role="candidate",
+                runner=sandbox,
+            )
+        except (OSError, RuntimeError):
+            return False
+        if execution.fault or execution.output != case.expected:
+            return False
+    return True
 
 
 def _ready(state: TrustedState, run_id: str, now: datetime) -> StoredEvolutionRun:

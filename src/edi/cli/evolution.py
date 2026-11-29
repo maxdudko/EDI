@@ -10,20 +10,32 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from edi.application.activation import install_candidate
-from edi.application.config import ConfigError
+from edi.application.case_run import reviewed_image
+from edi.application.config import (
+    ConfigError,
+    config_path,
+    load_config,
+    price_from_config,
+)
 from edi.application.evolution import (
     cancel_evolution,
     decide_experiment,
+    open_from_gap,
     review_experiment,
 )
+from edi.application.generation import generate_candidate
 from edi.application.identity import IdentityError, identity_path
+from edi.application.official import submit_official
 from edi.application.paths import LayoutError, config_dir, migration_dir, state_dir
 from edi.application.reuse import reuse_promoted
 from edi.application.review import CandidateReview, decide_promotion, review_candidate
+from edi.application.runtime import default_transport
+from edi.application.seal import seal_candidate
 from edi.application.secrets import mask_text, stored_secret
 from edi.application.state import TrustedState, open_state
 from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError, DomainErrorCode
+from edi.evaluation.contracts import Workflow
 from edi.persistence.sqlite.store import PersistenceError
 
 
@@ -33,6 +45,9 @@ def register_evolution(
     """Add the evolution command and its subcommands."""
     evolution = commands.add_parser("evolution", help="Review or decide an experiment.")
     sub = evolution.add_subparsers(dest="evolution_command", required=True)
+    opened = sub.add_parser("open", help="Open an experiment from a failed task.")
+    opened.add_argument("task_id")
+    _locations(opened)
     show = sub.add_parser("show", help="Show the pinned experiment review.")
     show.add_argument("run_id")
     _locations(show)
@@ -42,6 +57,19 @@ def register_evolution(
     decide.add_argument("--deny", action="store_true")
     decide.add_argument("--expires-at", type=_aware, default=None)
     _locations(decide)
+    generate = sub.add_parser("generate", help="Generate a candidate package.")
+    generate.add_argument("run_id")
+    generate.add_argument("--vault", type=Path, required=True)
+    _locations(generate)
+    seal = sub.add_parser("seal", help="Seal the validated candidate.")
+    seal.add_argument("run_id")
+    seal.add_argument("--vault", type=Path, required=True)
+    _locations(seal)
+    submit = sub.add_parser("submit", help="Submit one sealed candidate.")
+    submit.add_argument("run_id")
+    submit.add_argument("--vault", type=Path, required=True)
+    submit.add_argument("--repo", type=Path, required=True)
+    _locations(submit)
     report = sub.add_parser("report", help="Show the sealed evaluation review.")
     report.add_argument("run_id")
     _locations(report)
@@ -78,18 +106,25 @@ def evolution_command(args: argparse.Namespace) -> int:
     except (IdentityError, ConfigError, LayoutError, PersistenceError) as exc:
         return _fail(state, str(exc))
     try:
-        return _dispatch(args, opened, state)
+        return _dispatch(args, opened, state, config)
     except (DomainError, PersistenceError) as exc:
         return _fail(state, str(exc))
     finally:
         opened.close()
 
 
-def _dispatch(args: argparse.Namespace, opened: TrustedState, state: Path) -> int:
+def _dispatch(
+    args: argparse.Namespace, opened: TrustedState, state: Path, config: Path
+) -> int:
     command = str(args.evolution_command)
+    if command == "open":
+        run = open_from_gap(opened, str(args.task_id), now=_now())
+        payload: dict[str, object] = {"run_id": run.id, "state": run.state}
+        _emit(state, f"run_id: {run.id}\nstate: {run.state}\n", args.json, payload)
+        return 0
     if command == "show":
         review = review_experiment(opened, str(args.run_id))
-        payload: dict[str, object] = {
+        payload = {
             "attempts": review.attempts,
             "baseline": review.baseline,
             "budget_calls": review.budget_calls,
@@ -128,6 +163,86 @@ def _dispatch(args: argparse.Namespace, opened: TrustedState, state: Path) -> in
         payload = {"run_id": run.id, "state": run.state}
         _emit(state, f"run_id: {run.id}\nstate: {run.state}\n", args.json, payload)
         return 0
+    if command == "generate":
+        secret = stored_secret(state) or ""
+        generated = generate_candidate(
+            opened,
+            str(args.run_id),
+            Workflow.w1,
+            reviewed_image(args.vault),
+            price_from_config(load_config(config_path(config))),
+            secret,
+            default_transport(secret),
+            args.vault,
+            now=_now(),
+        )
+        generated_payload = {
+            "attempts": generated.attempts,
+            "reason": generated.reason,
+            "run_id": generated.run_id,
+            "state": generated.state,
+        }
+        _emit(
+            state,
+            (
+                f"attempts: {generated.attempts}\n"
+                f"reason: {generated.reason}\n"
+                f"run_id: {generated.run_id}\n"
+                f"state: {generated.state}\n"
+            ),
+            args.json,
+            generated_payload,
+        )
+        return 0 if generated.reason == "package_valid" else 1
+    if command == "seal":
+        sealed = seal_candidate(
+            opened,
+            str(args.run_id),
+            reviewed_image(args.vault),
+            now=_now(),
+        )
+        sealed_payload = {
+            "candidate_digest": sealed.candidate_digest,
+            "run_id": sealed.run_id,
+            "state": sealed.state,
+        }
+        _emit(
+            state,
+            (
+                f"candidate_digest: {sealed.candidate_digest}\n"
+                f"run_id: {sealed.run_id}\n"
+                f"state: {sealed.state}\n"
+            ),
+            args.json,
+            sealed_payload,
+        )
+        return 0
+    if command == "submit":
+        submitted = submit_official(
+            opened,
+            str(args.run_id),
+            args.vault,
+            args.repo,
+            now=_now(),
+        )
+        submitted_payload = {
+            "reason": submitted.reason,
+            "run_id": submitted.run_id,
+            "state": submitted.state,
+            "verdict": submitted.verdict,
+        }
+        _emit(
+            state,
+            (
+                f"reason: {submitted.reason}\n"
+                f"run_id: {submitted.run_id}\n"
+                f"state: {submitted.state}\n"
+                f"verdict: {submitted.verdict}\n"
+            ),
+            args.json,
+            submitted_payload,
+        )
+        return 0 if submitted.verdict == "PASS" else 1
     if command == "report":
         candidate = review_candidate(opened, str(args.run_id))
         candidate_payload = _candidate_payload(candidate)

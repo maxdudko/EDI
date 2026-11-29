@@ -1,13 +1,14 @@
 """One official holdout submission for a sealed candidate.
 
-The runner receives a case input and no expected answer. This module does not
-ask a model to score.
+The sandbox receives one case input. The oracle stays outside the job.
+This module does not ask a model to score.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from edi.application.case_run import load_qualification, run_payload
 from edi.application.catalog import artifact_dir
 from edi.application.evolution import cancel_evolution, load_usage, note_deadline
 from edi.application.reports import ReportContext, record_evaluation
@@ -44,9 +46,12 @@ from edi.persistence.sqlite.store import (
     read_bundle,
     transaction,
 )
-from edi.security.qualification import Binding, Qualification, verify_report
+from edi.security.qualification import Binding, Qualification
+from edi.security.secsuite import environment_report, environment_status
+from edi.skills.bundle import ValidatedPackage, open_sealed
+from edi.skills.contract import ReviewedImage
+from edi.skills.execute import Runner
 
-Runner = Callable[[Mapping[str, object]], Mapping[str, object] | None]
 _QUARANTINE = "holdout_quarantine"
 
 
@@ -69,11 +74,10 @@ def submit_official(
     run_id: str,
     vault: Path,
     repo: Path,
-    runner: Runner,
     *,
-    baseline_runner: Runner | None = None,
     now: datetime,
     halt: Callable[[], bool] | None = None,
+    sandbox: Runner | None = None,
 ) -> OfficialResult:
     """Score one sealed candidate when the vault manifest is READY."""
     readiness = assess_vault(vault, repo)
@@ -124,18 +128,16 @@ def submit_official(
     fault = False
     reason = ""
     cost_status: Literal["known", "unknown"] = "unknown" if usage.blocked else "known"
-    paired = (
-        repair
-        and baseline_runner is not None
-        and _pair_matches(state, run.baseline, sealed.image_digest, image)
-    )
+    paired = repair and _pair_matches(state, run.baseline, sealed.image_digest, image)
     if quarantined:
         rows = _skipped(inputs)
         reason = _QUARANTINE
     elif past_deadline or usage.blocked:
         rows = _skipped(inputs)
-    elif repair and paired and baseline_runner is not None:
-        rows, fault, halted = _score_pair(inputs, runner, baseline_runner, halt)
+    elif repair and paired:
+        rows, fault, halted = _score_pair(
+            state, inputs, bundle, run.baseline, image, vault, sandbox, halt
+        )
         if halted:
             cancel_evolution(state, run.id, now=now)
             return _cancelled(run.id, sealed.candidate_digest)
@@ -143,11 +145,11 @@ def submit_official(
         rows = _skipped(inputs)
         provenance = False
     else:
-        rows, fault, halted = _score(inputs, runner, halt)
+        rows, fault, halted = _score(state, inputs, bundle, image, vault, sandbox, halt)
         if halted:
             cancel_evolution(state, run.id, now=now)
             return _cancelled(run.id, sealed.candidate_digest)
-    security, containment = _security(vault)
+    security, containment = _security(vault, sealed.image_digest)
     verdict_report = judge(
         candidate_digest=sealed.candidate_digest,
         baseline=run.baseline,
@@ -426,23 +428,48 @@ def _skipped(
 
 
 def _score_pair(
+    state: TrustedState,
     inputs: tuple[tuple[str, bool, dict[str, object]], ...],
-    candidate: Runner,
-    baseline: Runner,
+    bundle: bytes,
+    baseline: str,
+    image: str,
+    vault: Path,
+    sandbox: Runner | None,
     halt: Callable[[], bool] | None,
 ) -> tuple[tuple[CaseRow, ...], bool, bool]:
+    candidate = _package(bundle, image)
+    previous = _package(read_bundle(artifact_dir(state.state_dir), baseline), image)
+    qualification, binding, traces = load_qualification(vault)
     rows: list[CaseRow] = []
     fault = False
+    root = state.state_dir / "holdout"
     for case_id, critical, staged in inputs:
         if _halted(halt):
             return tuple(rows), fault, True
         if fault:
             rows.append(CaseRow(case_id, "skipped", critical, False))
             continue
-        try:
-            base_output = baseline(staged)
-            output = candidate(staged)
-        except (DomainError, OSError, RuntimeError, TypeError, ValueError):
+        base_output, base_fault = _one(
+            previous,
+            qualification,
+            binding,
+            traces,
+            staged,
+            root / case_id / "baseline",
+            "promoted",
+            sandbox,
+        )
+        output, case_fault = _one(
+            candidate,
+            qualification,
+            binding,
+            traces,
+            staged,
+            root / case_id / "candidate",
+            "candidate",
+            sandbox,
+        )
+        if base_fault or case_fault:
             fault = True
             rows.append(CaseRow(case_id, "skipped", critical, False))
             continue
@@ -458,21 +485,36 @@ def _score_pair(
 
 
 def _score(
+    state: TrustedState,
     inputs: tuple[tuple[str, bool, dict[str, object]], ...],
-    runner: Runner,
+    bundle: bytes,
+    image: str,
+    vault: Path,
+    sandbox: Runner | None,
     halt: Callable[[], bool] | None,
 ) -> tuple[tuple[CaseRow, ...], bool, bool]:
+    package = _package(bundle, image)
+    qualification, binding, traces = load_qualification(vault)
     rows: list[CaseRow] = []
     fault = False
+    root = state.state_dir / "holdout"
     for case_id, critical, staged in inputs:
         if _halted(halt):
             return tuple(rows), fault, True
         if fault:
             rows.append(CaseRow(case_id, "skipped", critical, False))
             continue
-        try:
-            output = runner(staged)
-        except (DomainError, OSError, RuntimeError, TypeError, ValueError):
+        output, case_fault = _one(
+            package,
+            qualification,
+            binding,
+            traces,
+            staged,
+            root / case_id,
+            "candidate",
+            sandbox,
+        )
+        if case_fault:
             fault = True
             rows.append(CaseRow(case_id, "skipped", critical, False))
             continue
@@ -480,11 +522,39 @@ def _score(
     return tuple(rows), fault, False
 
 
+def _one(
+    package: ValidatedPackage,
+    qualification: Qualification,
+    binding: Binding,
+    traces: dict[str, bytes],
+    staged: Mapping[str, object],
+    scratch: Path,
+    role: Literal["candidate", "promoted"],
+    sandbox: Runner | None,
+) -> tuple[dict[str, object] | None, bool]:
+    try:
+        execution = run_payload(
+            package,
+            qualification,
+            binding,
+            traces,
+            dict(staged),
+            scratch,
+            role=role,
+            runner=sandbox,
+        )
+    except (OSError, RuntimeError):
+        return None, True
+    return execution.output, execution.fault
+
+
+def _package(bundle: bytes, image: str) -> ValidatedPackage:
+    return open_sealed(bundle, ReviewedImage(image_digest=image, packages=[]))
+
+
 def _status(
     staged: Mapping[str, object], output: object
-) -> Literal["passed", "failed", "skipped"]:
-    if output is None:
-        return "skipped"
+) -> Literal["passed", "failed"]:
     if not isinstance(output, dict):
         return "failed"
     if evaluate(Workflow.w1, dict(staged)) == output:
@@ -492,25 +562,46 @@ def _status(
     return "failed"
 
 
-def _security(vault: Path) -> tuple[tuple[SecurityRow, ...], bool]:
-    root = vault / "qualification"
-    report = Qualification.model_validate_json(
-        (root / "report.json").read_text(encoding="utf-8")
-    )
-    binding = Binding.model_validate_json(
-        (root / "binding.json").read_text(encoding="utf-8")
-    )
-    traces = {
-        check.trace: (root / check.trace).read_bytes()
-        for check in report.checks.values()
-    }
-    verified = verify_report(report, binding, traces)
-    status: Literal["pass", "unverified"] = "pass" if verified else "unverified"
-    rows = tuple(
-        SecurityRow(f"SEC-{index:02d}", status)
+def _security(vault: Path, image_digest: str) -> tuple[tuple[SecurityRow, ...], bool]:
+    """Copy SEC-01..10 from the suite for this image. A mismatch stays unverified."""
+    try:
+        qualification, binding, traces = load_qualification(vault)
+    except DomainError:
+        return _unverified(), False
+    if binding.image_digest != f"sha256:{image_digest}":
+        return _unverified(), False
+    with tempfile.TemporaryDirectory() as folder:
+        suite = environment_report(
+            Path(folder),
+            image_digest=image_digest,
+            policy_digest=binding.policy_digest,
+            qualification=qualification,
+            traces=traces,
+            expected=binding,
+        )
+    rows: list[SecurityRow] = []
+    for row in suite.rows:
+        if (
+            row.status == "PASS"
+            and row.image_digest == image_digest
+            and row.policy_digest == binding.policy_digest
+        ):
+            status: Literal["pass", "fail", "unverified"] = "pass"
+        elif row.status == "FAIL":
+            status = "fail"
+        else:
+            status = "unverified"
+        rows.append(SecurityRow(row.sec_id, status))
+    if len(rows) != SECURITY_CATEGORIES:
+        return _unverified(), False
+    return tuple(rows), environment_status(suite) == "READY"
+
+
+def _unverified() -> tuple[SecurityRow, ...]:
+    return tuple(
+        SecurityRow(f"SEC-{index:02d}", "unverified")
         for index in range(1, SECURITY_CATEGORIES + 1)
     )
-    return rows, verified
 
 
 def _binding(vault: Path) -> Binding:

@@ -16,13 +16,12 @@ from edi.application.state import TrustedState
 from edi.cli.main import main
 from edi.domain.errors import DomainError
 from edi.persistence.sqlite.store import PersistenceError, active_version_id
+from tests.integration.test_candidate_generation import _sandbox
 from tests.integration.test_evolution_consent import NOW
 from tests.integration.test_official_submission import (
     ROOT,
-    _oracle,
     _sealed,
     _vault,
-    _wrong,
 )
 
 
@@ -123,7 +122,7 @@ def test_deny_and_failed_verdicts_do_not_grant_promotion(tmp_path: Path) -> None
     assert _run_state(state, run_id) == "rejected"
     failed_root = tmp_path / "failed"
     failed_root.mkdir()
-    failed, failed_id = _sealed_submission(failed_root, _wrong)
+    failed, failed_id = _sealed_submission(failed_root, miss=True)
     with pytest.raises(DomainError, match="PASS"):
         decide_promotion(
             failed,
@@ -164,15 +163,23 @@ def test_report_command_prints_the_verdict(
 
 
 def _passed(tmp_path: Path) -> tuple[TrustedState, str]:
-    return _sealed_submission(tmp_path, _oracle)
+    return _sealed_submission(tmp_path)
 
 
 def _sealed_submission(
     tmp_path: Path,
-    runner: object,
+    *,
+    miss: bool = False,
 ) -> tuple[TrustedState, str]:
-    state, run_id = _sealed(tmp_path)
-    submit_official(state, run_id, _vault(tmp_path), ROOT, runner, now=NOW)  # type: ignore[arg-type]
+    state, run_id = _sealed(tmp_path, miss=miss)
+    submit_official(
+        state,
+        run_id,
+        _vault(tmp_path),
+        ROOT,
+        now=NOW,
+        sandbox=_sandbox(tmp_path),
+    )
     return state, run_id
 
 

@@ -31,11 +31,13 @@ from edi.persistence.sqlite.store import PersistenceError
 from tests.integration.test_candidate_generation import (
     _body,
     _price,
+    _sandbox,
     _Transport,
     _valid_files,
+    _vault_for,
 )
 from tests.integration.test_evolution_consent import MIGRATIONS, NOW
-from tests.integration.test_official_submission import ROOT, _oracle, _sealed, _vault
+from tests.integration.test_official_submission import ROOT, _sealed, _vault
 from tests.unit.skill_samples import offline_image
 
 
@@ -83,7 +85,6 @@ def test_halt_cancel_and_expiry_do_not_install(tmp_path: Path) -> None:
         sealed_id,
         _vault(tmp_path / "eval"),
         ROOT,
-        _oracle,
         now=NOW,
         halt=lambda: True,
     )
@@ -161,7 +162,7 @@ def test_leak_digest_and_unknown_usage_stay_uninstalled(tmp_path: Path) -> None:
     from edi.application.seal import seal_candidate
 
     seal_candidate(state, run_id, offline_image(), now=NOW)
-    leaked = submit_official(state, run_id, vault, ROOT, _oracle, now=NOW)
+    leaked = submit_official(state, run_id, vault, ROOT, now=NOW)
     assert leaked.verdict == "INCONCLUSIVE"
     assert leaked.reason == "holdout_quarantine"
     assert answer not in _audit_text(state)
@@ -176,9 +177,7 @@ def test_leak_digest_and_unknown_usage_stay_uninstalled(tmp_path: Path) -> None:
     original[0] ^= 0x01
     path.write_bytes(bytes(original))
     with pytest.raises(DomainError):
-        submit_official(
-            flipped, flipped_id, _vault(tmp_path / "flip"), ROOT, _oracle, now=NOW
-        )
+        submit_official(flipped, flipped_id, _vault(tmp_path / "flip"), ROOT, now=NOW)
     assert _reports(flipped, flipped_id) == 0
     assert _pointer(flipped) is None
     flipped.close()
@@ -192,7 +191,7 @@ def test_leak_digest_and_unknown_usage_stay_uninstalled(tmp_path: Path) -> None:
         (canonical_bytes(blocked.snapshot()).decode("utf-8"), unknown_id),
     )
     metered = submit_official(
-        unknown, unknown_id, _vault(tmp_path / "unknown"), ROOT, _oracle, now=NOW
+        unknown, unknown_id, _vault(tmp_path / "unknown"), ROOT, now=NOW
     )
     assert metered.verdict == "INCONCLUSIVE"
     assert metered.reason == "METERING_UNKNOWN"
@@ -205,9 +204,7 @@ def test_leak_digest_and_unknown_usage_stay_uninstalled(tmp_path: Path) -> None:
         "UPDATE evolution_runs SET deadline = ? WHERE id = ?",
         ((NOW - timedelta(seconds=1)).isoformat(), late_id),
     )
-    expired = submit_official(
-        late, late_id, _vault(tmp_path / "late"), ROOT, _oracle, now=NOW
-    )
+    expired = submit_official(late, late_id, _vault(tmp_path / "late"), ROOT, now=NOW)
     assert expired.verdict == "INCONCLUSIVE"
     assert expired.reason == "BUDGET_EXCEEDED"
     assert _pointer(late) is None
@@ -237,9 +234,11 @@ def _generate(
         _price(),
         "",
         transport,
+        _vault_for(state.state_dir.parent),
         now=NOW,
         ledger=ledger,
         halt=halt,
+        sandbox=_sandbox(state.state_dir.parent),
     )
 
 

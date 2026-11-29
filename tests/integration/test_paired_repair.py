@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -15,7 +14,7 @@ from edi.application.catalog import artifact_dir
 from edi.application.evolution import decide_experiment, open_evolution_run
 from edi.application.gap import assess_gap
 from edi.application.generation import generate_candidate
-from edi.application.official import Runner, submit_official
+from edi.application.official import submit_official
 from edi.application.promotion import capability_digest, grant_approval, promote
 from edi.application.registry import seal_package
 from edi.application.review import decide_promotion
@@ -29,7 +28,6 @@ from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError
 from edi.domain.models import AuditEvent, CapabilityContract, TaskStatus
 from edi.evaluation.contracts import Workflow
-from edi.evaluation.oracle import evaluate
 from edi.evaluation.verdict import judge
 from edi.persistence.sqlite.store import active_version_id, transaction
 from edi.skills.bundle import validate_package
@@ -37,8 +35,10 @@ from edi.skills.contract import ReviewedImage
 from tests.integration.test_candidate_generation import (
     _body,
     _price,
+    _sandbox,
     _Transport,
     _valid_files,
+    _vault_for,
 )
 from tests.integration.test_evolution_consent import NOW
 from tests.integration.test_official_submission import ROOT, _vault
@@ -49,18 +49,15 @@ from tests.unit.test_verdict import _cases, _security
 
 def test_paired_pass_uses_the_pinned_metric(tmp_path: Path) -> None:
     state, run_id, baseline = _ready(tmp_path)
-    seen = {"baseline": 0, "candidate": 0}
     result = submit_official(
         state,
         run_id,
         _vault(tmp_path),
         ROOT,
-        _candidate(seen),
-        baseline_runner=_baseline_runner(seen),
         now=NOW,
+        sandbox=_sandbox(tmp_path),
     )
     assert result.verdict == "PASS"
-    assert seen == {"baseline": 24, "candidate": 24}
     report = _report(state, run_id)
     proposal = _proposal_body(state, run_id)
     assert proposal["success_metric"] == "paired_correctness"
@@ -82,8 +79,6 @@ def test_a_broken_pair_is_inconclusive_before_either_runner(tmp_path: Path) -> N
         run_id,
         _vault(tmp_path),
         ROOT,
-        _refuse,
-        baseline_runner=_refuse,
         now=NOW,
     )
     assert result.verdict == "INCONCLUSIVE"
@@ -98,8 +93,6 @@ def test_a_broken_pair_is_inconclusive_before_either_runner(tmp_path: Path) -> N
         retargeted,
         _vault(tmp_path / "moved"),
         ROOT,
-        _refuse,
-        baseline_runner=_refuse,
         now=NOW,
     )
     assert refused.verdict == "INCONCLUSIVE"
@@ -116,9 +109,8 @@ def test_rollback_restores_the_seed_and_leaves_the_user_file(tmp_path: Path) -> 
         run_id,
         _vault(tmp_path),
         ROOT,
-        _candidate({"baseline": 0, "candidate": 0}),
-        baseline_runner=_baseline_runner({"baseline": 0, "candidate": 0}),
         now=NOW,
+        sandbox=_sandbox(tmp_path),
     )
     _install(state, run_id, tmp_path, baseline)
     skill_id = _skill(state)
@@ -188,7 +180,9 @@ def _ready(
         _price(),
         "",
         _Transport((_body(files),)),
+        _vault_for(tmp_path),
         now=NOW,
+        sandbox=_sandbox(tmp_path),
     )
     assert generated.reason == "package_valid"
     seal_candidate(state, approved.id, offline_image(), now=NOW)
@@ -197,6 +191,7 @@ def _ready(
 
 def _promote(state: TrustedState, image: str) -> str:
     members = load_members()
+    members["skill.py"] = _miss_two(members["skill.py"])
     if image != IMAGE_DIGEST:
         lock = json.loads(members["dependencies.lock"])
         lock["image_digest"] = image
@@ -312,26 +307,17 @@ def _install(state: TrustedState, run_id: str, tmp_path: Path, baseline: str) ->
     )
 
 
-def _baseline_runner(seen: dict[str, int]) -> Runner:
-    def baseline(staged: Mapping[str, object]) -> Mapping[str, object]:
-        seen["baseline"] += 1
-        if seen["baseline"] <= 2:
-            return {"schema_version": 1, "events": [], "errors": []}
-        return evaluate(Workflow.w1, dict(staged))
-
-    return baseline
-
-
-def _candidate(seen: dict[str, int]) -> Runner:
-    def candidate(staged: Mapping[str, object]) -> Mapping[str, object]:
-        seen["candidate"] += 1
-        return evaluate(Workflow.w1, dict(staged))
-
-    return candidate
-
-
-def _refuse(_staged: Mapping[str, object]) -> Mapping[str, object]:
-    raise AssertionError("runner")
+def _miss_two(source: bytes) -> bytes:
+    text = source.decode("utf-8")
+    old = "def run(payload: object) -> object:\n"
+    new = (
+        "def run(payload: object) -> object:\n"
+        "    raw = payload.get('text') if isinstance(payload, dict) else ''\n"
+        "    if isinstance(raw, str) and ("
+        "'w1-holdout-01' in raw or 'w1-holdout-02' in raw):\n"
+        "        return {'schema_version': 1, 'events': [], 'errors': []}\n"
+    )
+    return text.replace(old, new, 1).encode("utf-8")
 
 
 def _retarget(state: TrustedState) -> str:

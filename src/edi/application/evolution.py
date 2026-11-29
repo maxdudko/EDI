@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 from uuid import uuid4
 
+from edi.application.gap import assess_gap
 from edi.application.secrets import stored_secret
 from edi.application.state import TrustedState
 from edi.domain.canonical import canonical_bytes
@@ -22,6 +23,7 @@ from edi.domain.models import (
     TaskStatus,
 )
 from edi.domain.transitions import transition_evolution_run
+from edi.evaluation.contracts import w1_contract
 from edi.evaluation.protocol import (
     EVOLUTION_CONCURRENT,
     EVOLUTION_WALL_CLOCK_SECONDS,
@@ -157,6 +159,19 @@ def open_evolution_run(
             secret=stored_secret(state.state_dir),
         )
     return repository.get_run(state.connection, run.id)
+
+
+def open_from_gap(
+    state: TrustedState, task_id: str, *, now: datetime
+) -> StoredEvolutionRun:
+    """Record gap evidence and open a run. This does not approve the experiment."""
+    assessment = assess_gap(state, task_id, w1_contract(), now=now)
+    if assessment.proposal is None:
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            assessment.decision.classification.value,
+        )
+    return open_evolution_run(state, assessment.proposal, now=now)
 
 
 def review_experiment(state: TrustedState, run_id: str) -> ExperimentReview:

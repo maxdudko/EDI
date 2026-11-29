@@ -292,7 +292,7 @@ def generate_members(
         started_at=started_at,
         clock=_frozen(clock, now),
         halt=_halt(halt),
-        build=_status_payload,
+        build=_package_payload,
         interpret=interpret_members,
         redact_body=_redact_members,
         observe=observe,
@@ -327,6 +327,8 @@ def interpret_members(
         return Interpreted("schema_invalid")
     if response_model is not None and response_model != request_model:
         return Interpreted("model_mismatch")
+    if "members" in value:
+        return _members_array(value)
     parsed: dict[str, str | int] = {"schema_version": 1}
     for key, item in value.items():
         if key == "schema_version":
@@ -340,6 +342,31 @@ def interpret_members(
         parsed[key] = item
     if len(parsed) == 1:
         return Interpreted("schema_invalid")
+    return Interpreted("ok", parsed)
+
+
+def _members_array(value: Mapping[str, object]) -> Interpreted:
+    """Read the strict package schema. A path that leaves the worktree is refused."""
+    if set(value) != {"schema_version", "members"}:
+        return Interpreted("schema_invalid")
+    listed = value.get("members")
+    if not isinstance(listed, list) or listed == []:
+        return Interpreted("schema_invalid")
+    parsed: dict[str, str | int] = {"schema_version": 1}
+    for item in listed:
+        if not isinstance(item, dict) or set(item) != {"path", "text"}:
+            return Interpreted("schema_invalid")
+        path = item.get("path")
+        text = item.get("text")
+        if not isinstance(path, str) or not isinstance(text, str):
+            return Interpreted("schema_invalid")
+        if _member_path(path) is None or path in parsed:
+            return Interpreted("schema_invalid")
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            return Interpreted("schema_invalid")
+        parsed[path] = text
     return Interpreted("ok", parsed)
 
 
@@ -480,6 +507,45 @@ def _continue() -> bool:
 
 def _ignore(receipt: ModelReceipt) -> None:
     return None
+
+
+def _package_payload(prompt: str, model_id: str, limit: int) -> dict[str, object]:
+    """Ask for package files. The status schema cannot name those paths."""
+    payload = build_chat_request(
+        SmokeKind.generation,
+        prompt,
+        model_id,
+        max_completion_tokens=limit,
+        reasoning_effort=None,
+    )
+    payload["response_format"] = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "package_members",
+            "strict": True,
+            "schema": {
+                "additionalProperties": False,
+                "properties": {
+                    "members": {
+                        "items": {
+                            "additionalProperties": False,
+                            "properties": {
+                                "path": {"type": "string"},
+                                "text": {"type": "string"},
+                            },
+                            "required": ["path", "text"],
+                            "type": "object",
+                        },
+                        "type": "array",
+                    },
+                    "schema_version": {"type": "integer"},
+                },
+                "required": ["schema_version", "members"],
+                "type": "object",
+            },
+        },
+    }
+    return payload
 
 
 def _status_payload(prompt: str, model_id: str, limit: int) -> dict[str, object]:

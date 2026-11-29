@@ -1683,6 +1683,7 @@ class EvolutionRepository:
         if attempt < 1 or attempt > 3:
             raise PersistenceError("attempt is outside the limit")
         if reason not in {
+            "development_failed",
             "package_valid",
             "package_rejected",
             "model_output_invalid",

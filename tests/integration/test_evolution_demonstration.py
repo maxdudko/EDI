@@ -29,16 +29,16 @@ from edi.persistence.sqlite.store import active_version_id
 from tests.integration.test_candidate_generation import (
     _body,
     _price,
+    _sandbox,
     _Transport,
     _valid_files,
+    _vault_for,
 )
 from tests.integration.test_evolution_consent import NOW, _open, _proposal
 from tests.integration.test_official_submission import (
     ROOT,
-    _oracle,
     _sealed,
     _vault,
-    _wrong,
 )
 from tests.integration.test_rollback import _install, _promoted
 from tests.unit.sandbox_double import script_runner
@@ -78,7 +78,9 @@ def test_w1_cycle_links_one_vrcg_to_the_official_report(tmp_path: Path) -> None:
         _price(),
         "",
         _Transport((_body(_valid_files()),)),
+        _vault_for(tmp_path),
         now=NOW,
+        sandbox=_sandbox(tmp_path),
     )
     assert generated.reason == "package_valid"
     sealed = seal_candidate(state, approved.id, offline_image(), now=NOW)
@@ -89,10 +91,12 @@ def test_w1_cycle_links_one_vrcg_to_the_official_report(tmp_path: Path) -> None:
     empty.mkdir()
     os.chmod(empty, 0o700)
     with pytest.raises(DomainError, match="not ready"):
-        submit_official(state, approved.id, empty, ROOT, _oracle, now=NOW)
+        submit_official(state, approved.id, empty, ROOT, now=NOW)
     vault = _vault(tmp_path)
     assert assess_vault(vault, ROOT).status is ReadinessStatus.ready
-    passed = submit_official(state, approved.id, vault, ROOT, _oracle, now=NOW)
+    passed = submit_official(
+        state, approved.id, vault, ROOT, now=NOW, sandbox=_sandbox(tmp_path)
+    )
     assert passed.verdict == "PASS"
     assert passed.passed == 24
     assert active_version_id(state.connection, skill_id) is None
@@ -129,9 +133,11 @@ def test_w1_cycle_links_one_vrcg_to_the_official_report(tmp_path: Path) -> None:
 
 
 def test_failed_candidate_stays_inactive(tmp_path: Path) -> None:
-    state, run_id = _sealed(tmp_path)
+    state, run_id = _sealed(tmp_path, miss=True)
     before = summarize_gains(state).new_capabilities
-    failed = submit_official(state, run_id, _vault(tmp_path), ROOT, _wrong, now=NOW)
+    failed = submit_official(
+        state, run_id, _vault(tmp_path), ROOT, now=NOW, sandbox=_sandbox(tmp_path)
+    )
     assert failed.verdict == "FAIL"
     assert failed.state == "failed"
     skill_id = _skill(state)

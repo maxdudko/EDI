@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -13,6 +14,7 @@ import pytest
 from edi.application.evolution import decide_experiment, open_evolution_run
 from edi.application.generation import generate_candidate
 from edi.application.state import TrustedState
+from edi.domain.errors import DomainError
 from edi.evaluation.contracts import Workflow
 from edi.evaluation.protocol import EVOLUTION_WALL_CLOCK_SECONDS
 from edi.model_gateway.adapter import ProviderResponse
@@ -26,8 +28,11 @@ from edi.model_gateway.budget import (
 from edi.persistence.sqlite.repositories import EvolutionRepository
 from edi.persistence.sqlite.store import PersistenceError
 from edi.skills.bundle import validate_package
+from edi.skills.execute import Runner
 from tests.integration.test_evolution_consent import NOW, _open, _proposal
+from tests.unit.sandbox_double import script_runner
 from tests.unit.skill_samples import offline_image
+from tests.unit.test_revision import _fill
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = ROOT / "tests" / "fixtures" / "skills" / "structured-log-parser"
@@ -68,7 +73,9 @@ def test_valid_package_stays_in_the_worktree(tmp_path: Path) -> None:
         _price(),
         "",
         transport,
+        _vault_for(tmp_path),
         now=NOW,
+        sandbox=_sandbox(tmp_path),
     )
     assert result.reason == "package_valid"
     assert result.state == "generating"
@@ -107,7 +114,9 @@ def test_three_rejections_stop_before_a_fourth_call(tmp_path: Path) -> None:
         _price(),
         "",
         transport,
+        _vault_for(tmp_path),
         now=NOW,
+        sandbox=_sandbox(tmp_path),
     )
     assert result.reason == "package_rejected"
     assert result.package_digest is None
@@ -123,7 +132,9 @@ def test_three_rejections_stop_before_a_fourth_call(tmp_path: Path) -> None:
             _price(),
             "",
             transport,
+            _vault_for(tmp_path),
             now=NOW,
+            sandbox=_sandbox(tmp_path),
         )
     assert transport.calls == 3
     state.close()
@@ -144,7 +155,9 @@ def test_bad_model_output_records_an_attempt_without_package_files(
         _price(),
         "",
         transport,
+        _vault_for(tmp_path),
         now=NOW,
+        sandbox=_sandbox(tmp_path),
     )
     assert result.reason == "package_valid"
     assert result.attempts == 2
@@ -190,6 +203,57 @@ def test_budget_deadline_and_cancel_do_not_call_the_transport(tmp_path: Path) ->
     state.close()
 
 
+def test_development_failures_stop_without_a_package(tmp_path: Path) -> None:
+    state, run_id = _generating(tmp_path)
+    files = _valid_files()
+    files["skill.py"] = (
+        "def run(payload: object) -> object:\n"
+        "    return {'schema_version': 1, 'events': [], 'errors': []}\n"
+    )
+    transport = _Transport((_body(files), _body(files), _body(files)))
+    result = generate_candidate(
+        state,
+        run_id,
+        Workflow.w1,
+        offline_image(),
+        _price(),
+        "",
+        transport,
+        _vault_for(tmp_path),
+        now=NOW,
+        sandbox=_sandbox(tmp_path),
+    )
+    assert result.reason == "development_failed"
+    assert result.package_digest is None
+    assert result.attempts == 3
+    assert "development_failed" in transport.prompts[1]
+    assert "expected" not in "".join(transport.prompts)
+    state.close()
+
+
+def test_an_unqualified_vault_does_not_call_the_model(tmp_path: Path) -> None:
+    state, run_id = _generating(tmp_path)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    os.chmod(empty, 0o700)
+    transport = _Transport((_body(_valid_files()),))
+    with pytest.raises(DomainError, match="qualification"):
+        generate_candidate(
+            state,
+            run_id,
+            Workflow.w1,
+            offline_image(),
+            _price(),
+            "",
+            transport,
+            empty,
+            now=NOW,
+            sandbox=_sandbox(tmp_path),
+        )
+    assert transport.calls == 0
+    state.close()
+
+
 def test_a_run_that_is_not_generating_is_refused(tmp_path: Path) -> None:
     state = _open(tmp_path)
     proposal = _proposal(state, tmp_path)
@@ -203,7 +267,9 @@ def test_a_run_that_is_not_generating_is_refused(tmp_path: Path) -> None:
             _price(),
             "",
             _Transport(()),
+            _vault_for(tmp_path),
             now=NOW,
+            sandbox=_sandbox(tmp_path),
         )
     state.close()
 
@@ -227,15 +293,31 @@ def _assert_stopped(
         _price() if price is None else price,
         "",
         transport,
+        _vault_for(state.state_dir.parent),
         now=NOW,
         ledger=ledger,
         clock=clock,
         halt=halt,
+        sandbox=_sandbox(state.state_dir.parent),
     )
     assert transport.calls == 0
     assert result.reason == reason
     assert result.state == ("cancelled" if reason == "cancelled" else "generating")
     assert result.package_digest is None
+
+
+def _vault_for(root: Path) -> Path:
+    vault = root / "evaluator"
+    if (vault / "qualification" / "report.json").is_file():
+        return vault
+    vault.mkdir()
+    os.chmod(vault, 0o700)
+    _fill(vault)
+    return vault
+
+
+def _sandbox(root: Path) -> Runner:
+    return script_runner(root / "sandbox")
 
 
 def _generating(tmp_path: Path) -> tuple[TrustedState, str]:

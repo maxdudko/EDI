@@ -24,8 +24,10 @@ from tests.integration.test_candidate_generation import (
     _body,
     _generating,
     _price,
+    _sandbox,
     _Transport,
     _valid_files,
+    _vault_for,
 )
 from tests.integration.test_evolution_consent import NOW
 from tests.unit.skill_samples import offline_image
@@ -107,7 +109,9 @@ def _ready_package(tmp_path: Path) -> tuple[TrustedState, str]:
         _price(),
         "",
         _Transport((_body(_valid_files()),)),
+        _vault_for(tmp_path),
         now=NOW,
+        sandbox=_sandbox(tmp_path),
     )
     return state, run_id
 
