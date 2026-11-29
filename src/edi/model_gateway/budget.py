@@ -99,6 +99,7 @@ class Ledger:
         self.output_tokens = 0
         self.spent_usd = Decimal(0)
         self.blocked = False
+        self.steps = 0
         self._hold: _Hold | None = None
 
     @property
@@ -125,6 +126,7 @@ class Ledger:
         if not self._fits(ceiling.input_tokens, ceiling.output_tokens, estimated, 1):
             raise BudgetStop("over_cap")
         self.calls += 1
+        self.steps += 1
         self._hold = _Hold(ceiling.input_tokens, ceiling.output_tokens, estimated)
         return Reservation(
             ceiling.input_tokens,
@@ -188,12 +190,62 @@ class Ledger:
         held_output = 0 if hold is None else hold.output_tokens
         held_usd = Decimal(0) if hold is None else hold.estimated_usd
         caps = self.caps
+        step_cap = (
+            EVOLUTION_STEP_CAP if self.scope is BudgetScope.evolution else TASK_STEP_CAP
+        )
         return (
             self.calls + extra_calls <= caps.calls
+            and self.steps + 1 <= step_cap
             and self.input_tokens + held_input + extra_input <= caps.input_tokens
             and self.output_tokens + held_output + extra_output <= caps.output_tokens
             and self.spent_usd + held_usd + extra_usd <= caps.usd
         )
+
+    def snapshot(self) -> dict[str, object]:
+        """Counters for one run. An open reservation is not included."""
+        return {
+            "blocked": self.blocked,
+            "calls": self.calls,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "spent_usd": format(self.spent_usd, "f"),
+            "steps": self.steps,
+        }
+
+    @classmethod
+    def restore(cls, scope: BudgetScope, payload: Mapping[str, object]) -> Ledger:
+        """Rebuild counters. A missing field is unreadable usage."""
+        ledger = cls(scope)
+        try:
+            ledger.calls = _counter(payload.get("calls"))
+            ledger.input_tokens = _counter(payload.get("input_tokens"))
+            ledger.output_tokens = _counter(payload.get("output_tokens"))
+            ledger.steps = _counter(payload.get("steps"))
+            spent = payload.get("spent_usd")
+            if not isinstance(spent, str):
+                raise TypeError("spent amount is missing")
+            ledger.spent_usd = Decimal(spent)
+        except (ArithmeticError, TypeError, ValueError) as exc:
+            raise ValueError("usage is unreadable") from exc
+        ledger.blocked = payload.get("blocked") is True
+        return ledger
+
+    def absorb(self, other: Ledger) -> None:
+        """Keep the higher counter from each ledger. A lower value cannot reset spend."""
+        if other.scope is not self.scope:
+            raise BudgetStop("over_cap")
+        self.calls = max(self.calls, other.calls)
+        self.input_tokens = max(self.input_tokens, other.input_tokens)
+        self.output_tokens = max(self.output_tokens, other.output_tokens)
+        self.steps = max(self.steps, other.steps)
+        self.spent_usd = max(self.spent_usd, other.spent_usd)
+        self.blocked = self.blocked or other.blocked
+
+
+def _counter(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("usage counter is unreadable")
+    return value
 
 
 def estimate_usd(

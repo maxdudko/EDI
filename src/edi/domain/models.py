@@ -67,6 +67,11 @@ class FailureClassification(StrEnum):
     unknown = "unknown"
 
 
+class SuccessMetric(StrEnum):
+    functional_holdout = "functional_holdout"
+    paired_correctness = "paired_correctness"
+
+
 class EvolutionRunState(StrEnum):
     proposed = "proposed"
     awaiting_experiment_approval = "awaiting_experiment_approval"
@@ -279,6 +284,10 @@ class ReuseEvidence(DomainModel):
     approval_id: EntityId
     source_task_id: EntityId
     reuse_task_id: EntityId
+    input_digest: Digest
+    source_ref: str = Field(min_length=1)
+    oracle_digest: Digest
+    outcome: Literal["verified", "incorrect"]
 
     @model_validator(mode="after")
     def reuse_task_differs(self) -> Self:
@@ -288,3 +297,147 @@ class ReuseEvidence(DomainModel):
                 "reuse task must differ from the source task",
             )
         return self
+
+
+class CapabilityContract(DomainModel):
+    """The capability a host search can match. Model text does not supply it."""
+
+    purpose: str = Field(min_length=1)
+    input_schema_digest: Digest
+    output_schema_digest: Digest
+
+
+class GapEvidence(DomainModel):
+    """Facts collected before a gap can be proposed."""
+
+    task_id: EntityId
+    tool: str = Field(min_length=1)
+    observation_code: str = Field(min_length=1)
+    available_tools: list[str] = Field(min_length=1)
+    grant_actions: list[GrantAction] = Field(min_length=1)
+    contract: CapabilityContract
+    permitted_digests: list[Digest]
+    model_text_used: Literal[False]
+
+    @field_validator("available_tools", "grant_actions", "permitted_digests")
+    @classmethod
+    def values_are_sorted(cls, value: list[str]) -> list[str]:
+        if any(item == "" for item in value):
+            raise PydanticCustomError(
+                "invalid_permission", "evidence list contains an empty value"
+            )
+        if value != sorted(value) or len(value) != len(set(value)):
+            raise PydanticCustomError(
+                "invalid_permission", "evidence list is not sorted"
+            )
+        return value
+
+
+class ImprovementProposal(DomainModel):
+    """Operator review input. It grants nothing and installs nothing."""
+
+    task_id: EntityId
+    classification: FailureClassification
+    evidence_digest: Digest
+    contract: CapabilityContract
+    missing_function: str = Field(min_length=1)
+    baseline: BaselineRef
+    success_metric: SuccessMetric
+    protocol_id: Literal["edi-skill-eval/v1"]
+    requested_actions: list[GrantAction] = Field(default_factory=list, max_length=0)
+
+    @model_validator(mode="after")
+    def bindings_match_the_classification(self) -> Self:
+        if self.requested_actions:
+            raise PydanticCustomError("invalid_permission", "proposal carries a grant")
+        if self.classification is FailureClassification.capability_gap:
+            if self.baseline != "unsupported":
+                raise PydanticCustomError(
+                    "invalid_permission",
+                    "new-skill baseline is unsupported",
+                )
+            if self.success_metric is not SuccessMetric.functional_holdout:
+                raise PydanticCustomError(
+                    "invalid_permission",
+                    "new-skill metric is the functional holdout",
+                )
+            return self
+        if self.classification is FailureClassification.skill_defect:
+            if self.baseline == "unsupported" or self.missing_function != self.baseline:
+                raise PydanticCustomError(
+                    "invalid_permission",
+                    "repair baseline is the invoked skill digest",
+                )
+            if self.success_metric is not SuccessMetric.paired_correctness:
+                raise PydanticCustomError(
+                    "invalid_permission",
+                    "repair metric is paired correctness",
+                )
+            return self
+        raise PydanticCustomError(
+            "invalid_permission",
+            "proposal classification cannot initiate a skill",
+        )
+
+
+class EvolutionProposal(DomainModel):
+    """A skill experiment request. It does not install a skill or widen a grant."""
+
+    task_id: EntityId
+    classification: FailureClassification
+    evidence_digest: Digest
+    contract: CapabilityContract
+    missing_function: str = Field(min_length=1)
+    baseline: BaselineRef
+    success_metric: SuccessMetric
+    protocol_id: Literal["edi-skill-eval/v1"]
+    target: Literal["skill"]
+    task_class: Literal["structured-data"]
+    runtime: Literal["python"]
+    limits_profile: Literal["standard-offline"]
+    requested_capabilities: RequestedCapabilities
+    workspace_actions: list[GrantAction] = Field(min_length=1)
+
+    @field_validator("workspace_actions")
+    @classmethod
+    def actions_are_sorted(cls, value: list[str]) -> list[str]:
+        if any(item == "" for item in value):
+            raise PydanticCustomError(
+                "invalid_permission", "evidence list contains an empty value"
+            )
+        if value != sorted(value) or len(value) != len(set(value)):
+            raise PydanticCustomError(
+                "invalid_permission", "evidence list is not sorted"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def scope_matches_the_classification(self) -> Self:
+        if self.classification is FailureClassification.capability_gap:
+            if self.baseline != "unsupported":
+                raise PydanticCustomError(
+                    "invalid_permission",
+                    "new-skill baseline is unsupported",
+                )
+            if self.success_metric is not SuccessMetric.functional_holdout:
+                raise PydanticCustomError(
+                    "invalid_permission",
+                    "new-skill metric is the functional holdout",
+                )
+            return self
+        if self.classification is FailureClassification.skill_defect:
+            if self.baseline == "unsupported" or self.missing_function != self.baseline:
+                raise PydanticCustomError(
+                    "invalid_permission",
+                    "repair baseline is the invoked skill digest",
+                )
+            if self.success_metric is not SuccessMetric.paired_correctness:
+                raise PydanticCustomError(
+                    "invalid_permission",
+                    "repair metric is paired correctness",
+                )
+            return self
+        raise PydanticCustomError(
+            "invalid_permission",
+            "proposal classification cannot initiate a skill",
+        )

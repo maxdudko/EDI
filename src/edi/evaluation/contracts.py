@@ -11,6 +11,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from edi.domain.canonical import seal
+from edi.domain.models import CapabilityContract
+
 
 class Workflow(StrEnum):
     w1 = "w1"
@@ -106,3 +109,61 @@ class W3Output(ContractModel):
     records: list[dict[str, str | int]]
     summary: W3Summary
     errors: list[W3RecordError]
+
+
+W1_PURPOSE = "Parse structured application log records"
+
+W1_INPUT_SCHEMA: dict[str, object] = {
+    "additionalProperties": False,
+    "properties": {"text": {"type": "string"}},
+    "required": ["text"],
+    "type": "object",
+}
+
+W1_OUTPUT_SCHEMA: dict[str, object] = {
+    "additionalProperties": False,
+    "properties": {
+        "errors": {
+            "items": {
+                "additionalProperties": False,
+                "properties": {
+                    "line": {"type": "integer"},
+                    "reason": {"enum": ["malformed_record"], "type": "string"},
+                },
+                "required": ["line", "reason"],
+                "type": "object",
+            },
+            "type": "array",
+        },
+        "events": {
+            "items": {
+                "additionalProperties": False,
+                "properties": {
+                    "message": {"type": "string"},
+                    "severity": {
+                        "enum": ["debug", "info", "warning", "error"],
+                        "type": "string",
+                    },
+                    "source": {"type": "string"},
+                    "timestamp": {"type": "string"},
+                },
+                "required": ["timestamp", "severity", "source", "message"],
+                "type": "object",
+            },
+            "type": "array",
+        },
+        "schema_version": {"enum": [1], "type": "integer"},
+    },
+    "required": ["schema_version", "events", "errors"],
+    "type": "object",
+}
+
+
+def w1_contract() -> CapabilityContract:
+    """The host W1 contract. The digests are the public schemas, not a holdout."""
+    return CapabilityContract(
+        schema_version=1,
+        purpose=W1_PURPOSE,
+        input_schema_digest=seal(W1_INPUT_SCHEMA)[1],
+        output_schema_digest=seal(W1_OUTPUT_SCHEMA)[1],
+    )

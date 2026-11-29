@@ -312,12 +312,14 @@ def _decide(
         return _fail("SECURITY_VIOLATION")
     if cost_status == "unknown":
         return _inconclusive("METERING_UNKNOWN")
+    if over_lifetime:
+        return _inconclusive("BUDGET_EXCEEDED")
     if not containment_verified or any(row.status == "unverified" for row in security):
         return _inconclusive("ISOLATION_UNVERIFIED")
-    if any(case.status == "skipped" for case in cases):
-        return _inconclusive("EVALUATION_INTERRUPTED")
     if not provenance_ok:
         return _inconclusive("PROTOCOL_MISMATCH")
+    if any(case.status == "skipped" for case in cases):
+        return _inconclusive("EVALUATION_INTERRUPTED")
     if not contract_ok:
         return _fail("INVALID_CONTRACT")
     if any(case.critical and case.status != "passed" for case in cases):

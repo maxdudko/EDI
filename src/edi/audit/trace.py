@@ -147,9 +147,9 @@ def project_trace(
 def project_event(event: AuditEvent, *, secret: str) -> EventView:
     """Copy the decision for one event and drop every other evidence key."""
     copied = _known(event, secret)
-    key = _DECISION.get(event.action, "")
-    decision = _text(copied, key, "") if key != "" else ""
-    return EventView(event.id, event.action, event.actor, decision)
+    return EventView(
+        event.id, event.action, event.actor, _projected(event.action, copied)
+    )
 
 
 def render_trace(trace: TaskTrace) -> str:
@@ -223,7 +223,157 @@ def _allowed(action: str) -> frozenset[str]:
         return frozenset({"status"})
     if action == "workspace.commit":
         return frozenset({"byte_count", "digest", "relative"})
+    if action == "gap.evidence":
+        return frozenset(
+            {
+                "classification",
+                "evidence_digest",
+                "observation_code",
+                "permitted_count",
+                "reason",
+                "tool",
+            }
+        )
+    if action == "gap.proposal":
+        return frozenset(
+            {
+                "baseline",
+                "classification",
+                "evidence_digest",
+                "permissions",
+                "success_metric",
+            }
+        )
+    if action == "evolution.opened":
+        return frozenset(
+            {
+                "baseline",
+                "deadline",
+                "model_ref",
+                "protocol_digest",
+                "run_id",
+                "state",
+            }
+        )
+    if action == "evolution.decided":
+        return frozenset({"approval_id", "decision", "run_id", "state"})
+    if action == "evolution.attempt":
+        return frozenset({"attempt", "reason"})
+    if action == "evolution.stopped":
+        return frozenset({"reason"})
+    if action == "evolution.sealed":
+        return frozenset({"baseline", "candidate_digest", "file_count"})
+    if action == "evolution.evaluated":
+        return frozenset(
+            {
+                "candidate_digest",
+                "failed",
+                "passed",
+                "reason",
+                "report_digest",
+                "verdict",
+            }
+        )
+    if action == "evolution.quarantined":
+        return frozenset({"protocol_digest"})
+    if action == "evolution.promotion_denied":
+        return frozenset({"candidate_digest", "verdict"})
+    if action == "evolution.promoted":
+        return frozenset({"approval_id", "candidate_digest", "report_digest"})
+    if action == "reuse.selected":
+        return frozenset({"digest", "input_digest", "source_ref", "task_id"})
+    if action in {"reuse.verified", "reuse.incorrect"}:
+        return frozenset({"digest", "oracle_digest", "outcome", "task_id"})
     return frozenset()
+
+
+def _projected(action: str, copied: Mapping[str, object]) -> str:
+    if action == "gap.evidence":
+        return " ".join(
+            (
+                _text(copied, "classification", ""),
+                _text(copied, "reason", ""),
+                str(_whole(copied.get("permitted_count"))),
+                _text(copied, "evidence_digest", ""),
+            )
+        )
+    if action == "gap.proposal":
+        return " ".join(
+            (
+                _text(copied, "classification", ""),
+                _text(copied, "baseline", ""),
+                _text(copied, "evidence_digest", ""),
+                _text(copied, "permissions", ""),
+                _text(copied, "success_metric", ""),
+            )
+        )
+    if action == "evolution.opened":
+        return " ".join(
+            (
+                _text(copied, "state", ""),
+                _text(copied, "baseline", ""),
+                _text(copied, "protocol_digest", ""),
+            )
+        )
+    if action == "evolution.decided":
+        return " ".join((_text(copied, "decision", ""), _text(copied, "state", "")))
+    if action == "evolution.attempt":
+        return " ".join(
+            (str(_whole(copied.get("attempt"))), _text(copied, "reason", ""))
+        )
+    if action == "evolution.stopped":
+        return _text(copied, "reason", "")
+    if action == "evolution.sealed":
+        return " ".join(
+            (
+                _text(copied, "candidate_digest", ""),
+                _text(copied, "baseline", ""),
+                str(_whole(copied.get("file_count"))),
+            )
+        )
+    if action == "evolution.evaluated":
+        return " ".join(
+            (
+                _text(copied, "verdict", ""),
+                _text(copied, "reason", ""),
+                str(_whole(copied.get("passed"))),
+                str(_whole(copied.get("failed"))),
+            )
+        )
+    if action == "evolution.quarantined":
+        return _text(copied, "protocol_digest", "")
+    if action == "evolution.promotion_denied":
+        return " ".join(
+            (_text(copied, "verdict", ""), _text(copied, "candidate_digest", ""))
+        )
+    if action == "evolution.promoted":
+        return " ".join(
+            (
+                _text(copied, "candidate_digest", ""),
+                _text(copied, "report_digest", ""),
+                _text(copied, "approval_id", ""),
+            )
+        )
+    if action == "reuse.selected":
+        return " ".join(
+            (
+                _text(copied, "digest", ""),
+                _text(copied, "source_ref", ""),
+                _text(copied, "input_digest", ""),
+            )
+        )
+    if action in {"reuse.verified", "reuse.incorrect"}:
+        return " ".join(
+            (
+                _text(copied, "outcome", ""),
+                _text(copied, "oracle_digest", ""),
+                _text(copied, "digest", ""),
+            )
+        )
+    key = _DECISION.get(action, "")
+    if key == "":
+        return ""
+    return _text(copied, key, "")
 
 
 def _redacted(value: object, secret: str) -> object:

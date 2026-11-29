@@ -62,6 +62,13 @@ def test_fresh_install_reports_applied_migrations(tmp_path: Path) -> None:
         "0005_memory.sql",
         "0006_approvals.sql",
         "0007_evaluation_reports.sql",
+        "0008_evolution_runs.sql",
+        "0009_evolution_attempts.sql",
+        "0010_candidate_seals.sql",
+        "0011_official_submissions.sql",
+        "0012_capability_gains.sql",
+        "0013_evolution_usage.sql",
+        "0014_attempt_reasons.sql",
     )
     assert state.connection.execute("PRAGMA journal_mode").fetchone() == ("delete",)
     apply_migrations(state.connection, MIGRATIONS)
@@ -73,6 +80,13 @@ def test_fresh_install_reports_applied_migrations(tmp_path: Path) -> None:
         "0005_memory.sql",
         "0006_approvals.sql",
         "0007_evaluation_reports.sql",
+        "0008_evolution_runs.sql",
+        "0009_evolution_attempts.sql",
+        "0010_candidate_seals.sql",
+        "0011_official_submissions.sql",
+        "0012_capability_gains.sql",
+        "0013_evolution_usage.sql",
+        "0014_attempt_reasons.sql",
     )
     state.close()
 
@@ -95,6 +109,13 @@ def test_upgrade_from_activation_keeps_the_skill_row(tmp_path: Path) -> None:
         "0005_memory.sql",
         "0006_approvals.sql",
         "0007_evaluation_reports.sql",
+        "0008_evolution_runs.sql",
+        "0009_evolution_attempts.sql",
+        "0010_candidate_seals.sql",
+        "0011_official_submissions.sql",
+        "0012_capability_gains.sql",
+        "0013_evolution_usage.sql",
+        "0014_attempt_reasons.sql",
     )
     assert connection.execute("SELECT id FROM skills").fetchone() == ("log-parser",)
     connection.close()

@@ -16,13 +16,16 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from edi.audit.redact import PayloadRefusal, refuse_payload
-from edi.domain.canonical import canonical_bytes
-from edi.domain.ids import parse_digest, parse_entity_id, parse_skill_id
+from edi.domain.canonical import canonical_bytes, seal
+from edi.domain.ids import parse_baseline, parse_digest, parse_entity_id, parse_skill_id
 from edi.domain.models import (
     AuditEvent,
+    EvolutionRunState,
     Execution,
+    FailureClassification,
     InstanceIdentity,
     PermissionGrant,
+    ReuseEvidence,
     Task,
     TaskStatus,
 )
@@ -714,6 +717,21 @@ class SkillRepository:
         ).fetchall()
         return tuple(_listed_skill(row) for row in rows)
 
+    def packaged_by_digest(
+        self, connection: sqlite3.Connection, digest: str
+    ) -> tuple[str, str]:
+        """Return the packaged skill and version for one sealed digest."""
+        rows = connection.execute(
+            """
+            SELECT skill_id, id FROM skill_versions
+            WHERE digest = ? AND status = ?
+            """,
+            (parse_digest(digest), SkillVersionState.packaged.value),
+        ).fetchall()
+        if len(rows) != 1:
+            raise PersistenceError("packaged candidate is not unique")
+        return str(rows[0][0]), str(rows[0][1])
+
 
 @dataclass(frozen=True)
 class StoredMemory:
@@ -895,6 +913,23 @@ class PromotionRepository:
             WHERE id = ?
             """,
             (approval_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_approval(row)
+
+    def promotion_for_run(
+        self, connection: sqlite3.Connection, run_id: str
+    ) -> StoredApproval | None:
+        row = connection.execute(
+            f"""
+            SELECT {_APPROVAL_COLUMNS}
+            FROM approvals
+            WHERE run_id = ? AND kind = 'promotion'
+            ORDER BY rowid
+            LIMIT 1
+            """,
+            (parse_entity_id(run_id),),
         ).fetchone()
         if row is None:
             return None
@@ -1108,6 +1143,23 @@ class ReportRepository:
             (parse_entity_id(version_id),),
         ).fetchall()
         return tuple(_stored_report(row) for row in rows)
+
+    def for_run(
+        self, connection: sqlite3.Connection, run_id: str
+    ) -> StoredReport | None:
+        row = connection.execute(
+            f"""
+            SELECT {_REPORT_COLUMNS}
+            FROM evaluation_reports
+            WHERE run_id = ?
+            ORDER BY rowid DESC
+            LIMIT 1
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_report(row)
 
     def move_version(
         self,
@@ -1353,6 +1405,627 @@ def _stored_attempt(row: tuple[object, ...]) -> StoredAttempt:
         approval_id=str(row[4]),
         state=str(row[5]),
     )
+
+
+_TERMINAL_RUNS = (
+    EvolutionRunState.failed.value,
+    EvolutionRunState.inconclusive.value,
+    EvolutionRunState.promoted.value,
+    EvolutionRunState.rejected.value,
+    EvolutionRunState.expired.value,
+    EvolutionRunState.cancelled.value,
+)
+
+
+@dataclass(frozen=True)
+class StoredEvolutionRun:
+    """Pinned experiment row. The pin columns are not updated."""
+
+    id: str
+    edi_instance_id: str
+    task_id: str
+    classification: str
+    baseline: str
+    proposal_digest: str
+    evidence_digest: str
+    protocol_digest: str
+    model_ref: str
+    workspace_grant_id: str
+    permission_digest: str
+    proposal: str
+    budget: str
+    deadline: datetime
+    state: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class StoredCandidateSeal:
+    """One sealed candidate. The row is not updated."""
+
+    run_id: str
+    candidate_digest: str
+    proposal_digest: str
+    baseline: str
+    model_ref: str
+    image_digest: str
+    protocol_digest: str
+    permission_digest: str
+    attempt_count: int
+    risk: str
+    sealed_at: datetime
+
+
+@dataclass(frozen=True)
+class StoredExperimentApproval:
+    """Consent to generate. This row is not a promotion approval."""
+
+    id: str
+    run_id: str
+    proposal_digest: str
+    protocol_digest: str
+    permission_digest: str
+    actor: str
+    decision: str
+    expires_at: datetime
+    consumed_at: datetime | None
+
+
+class EvolutionRepository:
+    """Evolution rows. Methods do not commit and do not rewrite pins."""
+
+    def insert_run(
+        self, connection: sqlite3.Connection, row: StoredEvolutionRun
+    ) -> None:
+        if row.state != EvolutionRunState.proposed.value:
+            raise PersistenceError("evolution run must start proposed")
+        try:
+            classification = FailureClassification(row.classification).value
+            state = EvolutionRunState(row.state).value
+        except ValueError as exc:
+            raise PersistenceError("evolution run is not recognized") from exc
+        _sealed(row.proposal, row.proposal_digest)
+        _canonical(row.budget)
+        connection.execute(
+            """
+            INSERT INTO evolution_runs (
+                id, edi_instance_id, task_id, classification, baseline,
+                proposal_digest, evidence_digest, protocol_digest, model_ref,
+                workspace_grant_id, permission_digest, proposal, budget,
+                deadline, state, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(row.id),
+                parse_entity_id(row.edi_instance_id),
+                parse_entity_id(row.task_id),
+                classification,
+                parse_baseline(row.baseline),
+                parse_digest(row.proposal_digest),
+                parse_digest(row.evidence_digest),
+                parse_digest(row.protocol_digest),
+                row.model_ref,
+                parse_entity_id(row.workspace_grant_id),
+                parse_digest(row.permission_digest),
+                row.proposal,
+                row.budget,
+                _stamp(row.deadline),
+                state,
+                _stamp(row.created_at),
+            ),
+        )
+
+    def get_run(
+        self, connection: sqlite3.Connection, run_id: str
+    ) -> StoredEvolutionRun:
+        row = connection.execute(
+            """
+            SELECT id, edi_instance_id, task_id, classification, baseline,
+                   proposal_digest, evidence_digest, protocol_digest, model_ref,
+                   workspace_grant_id, permission_digest, proposal, budget,
+                   deadline, state, created_at
+            FROM evolution_runs
+            WHERE id = ?
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("evolution run is missing")
+        return _stored_run(row)
+
+    def list_in_state(
+        self, connection: sqlite3.Connection, state: str
+    ) -> tuple[StoredEvolutionRun, ...]:
+        """Return runs in one lifecycle state. The caller does not commit."""
+        current = EvolutionRunState(state).value
+        rows = connection.execute(
+            """
+            SELECT id, edi_instance_id, task_id, classification, baseline,
+                   proposal_digest, evidence_digest, protocol_digest, model_ref,
+                   workspace_grant_id, permission_digest, proposal, budget,
+                   deadline, state, created_at
+            FROM evolution_runs
+            WHERE state = ?
+            ORDER BY id
+            """,
+            (current,),
+        ).fetchall()
+        return tuple(_stored_run(row) for row in rows)
+
+    def update_state(
+        self,
+        connection: sqlite3.Connection,
+        run_id: str,
+        current: str,
+        target: str,
+    ) -> None:
+        cursor = connection.execute(
+            """
+            UPDATE evolution_runs
+            SET state = ?
+            WHERE id = ? AND state = ?
+            """,
+            (
+                EvolutionRunState(target).value,
+                parse_entity_id(run_id),
+                EvolutionRunState(current).value,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("evolution run state was not updated")
+
+    def count_open(self, connection: sqlite3.Connection, instance_id: str) -> int:
+        placeholders = ", ".join("?" for _ in _TERMINAL_RUNS)
+        row = connection.execute(
+            f"""
+            SELECT COUNT(*) FROM evolution_runs
+            WHERE edi_instance_id = ? AND state NOT IN ({placeholders})
+            """,
+            (parse_entity_id(instance_id), *_TERMINAL_RUNS),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("evolution run count is missing")
+        return int(row[0])
+
+    def insert_approval(
+        self, connection: sqlite3.Connection, row: StoredExperimentApproval
+    ) -> None:
+        if row.actor != "operator":
+            raise PersistenceError("approval actor is not recognized")
+        if row.decision not in {"APPROVED", "REJECTED", "EXPIRED"}:
+            raise PersistenceError("approval decision is not recognized")
+        if row.decision == "APPROVED" and row.consumed_at is None:
+            raise PersistenceError("experiment approval must be single-use")
+        if row.decision != "APPROVED" and row.consumed_at is not None:
+            raise PersistenceError("experiment approval must be single-use")
+        connection.execute(
+            """
+            INSERT INTO experiment_approvals (
+                id, run_id, proposal_digest, protocol_digest, permission_digest,
+                actor, decision, expires_at, consumed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(row.id),
+                parse_entity_id(row.run_id),
+                parse_digest(row.proposal_digest),
+                parse_digest(row.protocol_digest),
+                parse_digest(row.permission_digest),
+                row.actor,
+                row.decision,
+                _stamp(row.expires_at),
+                _optional_stamp(row.consumed_at),
+            ),
+        )
+
+    def get_approval(
+        self, connection: sqlite3.Connection, approval_id: str
+    ) -> StoredExperimentApproval | None:
+        row = connection.execute(
+            """
+            SELECT id, run_id, proposal_digest, protocol_digest, permission_digest,
+                   actor, decision, expires_at, consumed_at
+            FROM experiment_approvals
+            WHERE id = ?
+            """,
+            (parse_entity_id(approval_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_experiment_approval(row)
+
+    def approval_for_run(
+        self, connection: sqlite3.Connection, run_id: str
+    ) -> StoredExperimentApproval | None:
+        row = connection.execute(
+            """
+            SELECT id, run_id, proposal_digest, protocol_digest, permission_digest,
+                   actor, decision, expires_at, consumed_at
+            FROM experiment_approvals
+            WHERE run_id = ?
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        return _stored_experiment_approval(row)
+
+    def count_attempts(self, connection: sqlite3.Connection, run_id: str) -> int:
+        row = connection.execute(
+            "SELECT COUNT(*) FROM evolution_attempts WHERE run_id = ?",
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("attempt count is missing")
+        return int(row[0])
+
+    def latest_reason(self, connection: sqlite3.Connection, run_id: str) -> str:
+        row = connection.execute(
+            """
+            SELECT reason FROM evolution_attempts
+            WHERE run_id = ?
+            ORDER BY attempt DESC
+            LIMIT 1
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            return ""
+        return str(row[0])
+
+    def insert_attempt(
+        self,
+        connection: sqlite3.Connection,
+        run_id: str,
+        attempt: int,
+        reason: str,
+    ) -> None:
+        if attempt < 1 or attempt > 3:
+            raise PersistenceError("attempt is outside the limit")
+        if reason not in {
+            "development_failed",
+            "package_valid",
+            "package_rejected",
+            "model_output_invalid",
+        }:
+            raise PersistenceError("attempt reason is not recognized")
+        connection.execute(
+            """
+            INSERT INTO evolution_attempts (id, run_id, attempt, reason)
+            VALUES (?, ?, ?, ?)
+            """,
+            (str(uuid4()), parse_entity_id(run_id), attempt, reason),
+        )
+
+    def valid_attempt(self, connection: sqlite3.Connection, run_id: str) -> int:
+        row = connection.execute(
+            """
+            SELECT attempt, reason FROM evolution_attempts
+            WHERE run_id = ?
+            ORDER BY attempt DESC
+            LIMIT 1
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None or str(row[1]) != "package_valid":
+            raise PersistenceError("candidate package is absent")
+        return int(row[0])
+
+    def insert_seal(
+        self, connection: sqlite3.Connection, row: StoredCandidateSeal
+    ) -> None:
+        _canonical(row.risk)
+        connection.execute(
+            """
+            INSERT INTO candidate_seals (
+                run_id, candidate_digest, proposal_digest, baseline, model_ref,
+                image_digest, protocol_digest, permission_digest, attempt_count,
+                risk, sealed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(row.run_id),
+                parse_digest(row.candidate_digest),
+                parse_digest(row.proposal_digest),
+                parse_baseline(row.baseline),
+                row.model_ref,
+                parse_digest(row.image_digest),
+                parse_digest(row.protocol_digest),
+                parse_digest(row.permission_digest),
+                row.attempt_count,
+                row.risk,
+                _stamp(row.sealed_at),
+            ),
+        )
+
+    def get_seal(
+        self, connection: sqlite3.Connection, run_id: str
+    ) -> StoredCandidateSeal:
+        row = connection.execute(
+            """
+            SELECT run_id, candidate_digest, proposal_digest, baseline, model_ref,
+                   image_digest, protocol_digest, permission_digest, attempt_count,
+                   risk, sealed_at
+            FROM candidate_seals
+            WHERE run_id = ?
+            """,
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("candidate seal is missing")
+        return _stored_seal(row)
+
+    def submission_exists(
+        self, connection: sqlite3.Connection, run_id: str, protocol_digest: str
+    ) -> bool:
+        row = connection.execute(
+            """
+            SELECT 1 FROM official_submissions
+            WHERE run_id = ? AND protocol_digest = ?
+            """,
+            (parse_entity_id(run_id), parse_digest(protocol_digest)),
+        ).fetchone()
+        return row is not None
+
+    def insert_submission(
+        self,
+        connection: sqlite3.Connection,
+        submission_id: str,
+        run_id: str,
+        protocol_digest: str,
+        candidate_digest: str,
+        report_digest: str,
+    ) -> None:
+        connection.execute(
+            """
+            INSERT INTO official_submissions (
+                id, run_id, protocol_digest, candidate_digest, report_digest
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(submission_id),
+                parse_entity_id(run_id),
+                parse_digest(protocol_digest),
+                parse_digest(candidate_digest),
+                parse_digest(report_digest),
+            ),
+        )
+
+    def is_quarantined(
+        self, connection: sqlite3.Connection, protocol_digest: str
+    ) -> bool:
+        row = connection.execute(
+            "SELECT 1 FROM protocol_quarantine WHERE protocol_digest = ?",
+            (parse_digest(protocol_digest),),
+        ).fetchone()
+        return row is not None
+
+    def quarantine(
+        self,
+        connection: sqlite3.Connection,
+        protocol_digest: str,
+        recorded_at: datetime,
+    ) -> None:
+        connection.execute(
+            """
+            INSERT INTO protocol_quarantine (protocol_digest, recorded_at)
+            VALUES (?, ?)
+            ON CONFLICT (protocol_digest) DO NOTHING
+            """,
+            (parse_digest(protocol_digest), _stamp(recorded_at)),
+        )
+
+    def usage_text(self, connection: sqlite3.Connection, run_id: str) -> str:
+        row = connection.execute(
+            "SELECT usage FROM evolution_runs WHERE id = ?",
+            (parse_entity_id(run_id),),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("evolution run is missing")
+        return str(row[0])
+
+    def save_usage(
+        self, connection: sqlite3.Connection, run_id: str, text: str
+    ) -> None:
+        _canonical(text)
+        cursor = connection.execute(
+            """
+            UPDATE evolution_runs
+            SET usage = ?
+            WHERE id = ?
+            """,
+            (text, parse_entity_id(run_id)),
+        )
+        if cursor.rowcount != 1:
+            raise PersistenceError("evolution run is missing")
+
+
+def _sealed(text: str, digest: str) -> None:
+    _canonical(text)
+    if seal(json.loads(text))[1] != digest:
+        raise PersistenceError("evolution pin does not match its digest")
+
+
+def _canonical(text: str) -> None:
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise PersistenceError("evolution pin is not canonical") from exc
+    if canonical_bytes(parsed).decode("utf-8") != text:
+        raise PersistenceError("evolution pin is not canonical")
+
+
+def _stored_run(row: sqlite3.Row | tuple[object, ...]) -> StoredEvolutionRun:
+    return StoredEvolutionRun(
+        id=str(row[0]),
+        edi_instance_id=str(row[1]),
+        task_id=str(row[2]),
+        classification=str(row[3]),
+        baseline=str(row[4]),
+        proposal_digest=str(row[5]),
+        evidence_digest=str(row[6]),
+        protocol_digest=str(row[7]),
+        model_ref=str(row[8]),
+        workspace_grant_id=str(row[9]),
+        permission_digest=str(row[10]),
+        proposal=str(row[11]),
+        budget=str(row[12]),
+        deadline=_parse_stamp(str(row[13])),
+        state=str(row[14]),
+        created_at=_parse_stamp(str(row[15])),
+    )
+
+
+def _stored_experiment_approval(
+    row: sqlite3.Row | tuple[object, ...],
+) -> StoredExperimentApproval:
+    consumed = row[8]
+    return StoredExperimentApproval(
+        id=str(row[0]),
+        run_id=str(row[1]),
+        proposal_digest=str(row[2]),
+        protocol_digest=str(row[3]),
+        permission_digest=str(row[4]),
+        actor=str(row[5]),
+        decision=str(row[6]),
+        expires_at=_parse_stamp(str(row[7])),
+        consumed_at=None if consumed is None else _parse_stamp(str(consumed)),
+    )
+
+
+def _stored_seal(row: sqlite3.Row | tuple[object, ...]) -> StoredCandidateSeal:
+    return StoredCandidateSeal(
+        run_id=str(row[0]),
+        candidate_digest=str(row[1]),
+        proposal_digest=str(row[2]),
+        baseline=str(row[3]),
+        model_ref=str(row[4]),
+        image_digest=str(row[5]),
+        protocol_digest=str(row[6]),
+        permission_digest=str(row[7]),
+        attempt_count=int(str(row[8])),
+        risk=str(row[9]),
+        sealed_at=_parse_stamp(str(row[10])),
+    )
+
+
+class ReuseRepository:
+    """Later reuse rows and the once-only gain ledger. Methods do not commit."""
+
+    def evidence_exists(self, connection: sqlite3.Connection, task_id: str) -> bool:
+        row = connection.execute(
+            "SELECT 1 FROM reuse_evidence WHERE reuse_task_id = ?",
+            (parse_entity_id(task_id),),
+        ).fetchone()
+        return row is not None
+
+    def insert_evidence(
+        self,
+        connection: sqlite3.Connection,
+        evidence: ReuseEvidence,
+        *,
+        edi_instance_id: str,
+        created_at: datetime,
+    ) -> None:
+        connection.execute(
+            """
+            INSERT INTO reuse_evidence (
+                id, edi_instance_id, skill_digest, report_id, approval_id,
+                source_task_id, reuse_task_id, input_digest, source_ref,
+                oracle_digest, outcome, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(evidence.id),
+                parse_entity_id(edi_instance_id),
+                parse_digest(evidence.skill_digest),
+                parse_entity_id(evidence.report_id),
+                parse_entity_id(evidence.approval_id),
+                parse_entity_id(evidence.source_task_id),
+                parse_entity_id(evidence.reuse_task_id),
+                parse_digest(evidence.input_digest),
+                evidence.source_ref,
+                parse_digest(evidence.oracle_digest),
+                evidence.outcome,
+                _stamp(created_at),
+            ),
+        )
+
+    def gain_exists(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        capability_class: str,
+        skill_digest: str,
+        protocol_digest: str,
+    ) -> bool:
+        row = connection.execute(
+            """
+            SELECT 1 FROM capability_gains
+            WHERE capability_class = ? AND skill_digest = ? AND protocol_digest = ?
+            """,
+            (
+                capability_class,
+                parse_digest(skill_digest),
+                parse_digest(protocol_digest),
+            ),
+        ).fetchone()
+        return row is not None
+
+    def insert_gain(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        gain_id: str,
+        edi_instance_id: str,
+        capability_class: str,
+        skill_digest: str,
+        protocol_digest: str,
+        kind: str,
+        evidence_id: str,
+    ) -> None:
+        if kind not in {"new_capability", "verified_improvement"}:
+            raise PersistenceError("capability gain kind is not recognized")
+        if capability_class == "":
+            raise PersistenceError("capability class is absent")
+        connection.execute(
+            """
+            INSERT INTO capability_gains (
+                id, edi_instance_id, capability_class, skill_digest,
+                protocol_digest, kind, evidence_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parse_entity_id(gain_id),
+                parse_entity_id(edi_instance_id),
+                capability_class,
+                parse_digest(skill_digest),
+                parse_digest(protocol_digest),
+                kind,
+                parse_entity_id(evidence_id),
+            ),
+        )
+
+    def counts(
+        self, connection: sqlite3.Connection, instance_id: str
+    ) -> tuple[int, int]:
+        rows = connection.execute(
+            """
+            SELECT kind, COUNT(*)
+            FROM capability_gains
+            WHERE edi_instance_id = ?
+            GROUP BY kind
+            """,
+            (parse_entity_id(instance_id),),
+        ).fetchall()
+        new_capabilities = 0
+        verified_improvements = 0
+        for kind, count in rows:
+            if kind == "new_capability":
+                new_capabilities = int(count)
+            elif kind == "verified_improvement":
+                verified_improvements = int(count)
+        return new_capabilities, verified_improvements
 
 
 def _stamp(value: datetime) -> str:

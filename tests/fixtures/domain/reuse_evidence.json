@@ -5,5 +5,9 @@
   "report_id": "00000000-0000-4000-8000-000000000005",
   "approval_id": "00000000-0000-4000-8000-000000000006",
   "source_task_id": "00000000-0000-4000-8000-000000000002",
-  "reuse_task_id": "00000000-0000-4000-8000-000000000009"
+  "reuse_task_id": "00000000-0000-4000-8000-000000000009",
+  "input_digest": "abababababababababababababababababababababababababababababababab",
+  "source_ref": "later-task",
+  "oracle_digest": "abababababababababababababababababababababababababababababababab",
+  "outcome": "verified"
 }

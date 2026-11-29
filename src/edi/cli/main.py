@@ -51,6 +51,7 @@ from edi.application.workspace import (
     revoke_workspace_grant,
 )
 from edi.audit.trace import EventView, TaskTrace
+from edi.cli.evolution import evolution_command, register_evolution
 from edi.cli.skills import register_skill, skill_command
 from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError
@@ -131,6 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument("task_id")
     _locations(audit)
     register_skill(commands)
+    register_evolution(commands)
     return parser
 
 
@@ -160,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
         return _audit(args)
     if args.command == "skill":
         return skill_command(args)
+    if args.command == "evolution":
+        return evolution_command(args)
     parser.print_help()
     return 0
 
