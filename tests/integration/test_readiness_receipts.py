@@ -32,7 +32,7 @@ SLICE = ROOT / "spikes" / "p0-qualification" / "run_manual_slice.py"
 
 def test_quota_and_smoke_are_service_results(tmp_path: Path) -> None:
     assert quota_receipt() == {"calls": 0, "reason": "BUDGET_EXCEEDED"}
-    secret = "sk-live-example"
+    secret = "sk-live-example"  # pragma: allowlist secret
     body = json.dumps({"schema_version": 1, "status": "ready"})
     written = write_provider_smoke(
         tmp_path,
