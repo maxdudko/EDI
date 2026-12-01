@@ -26,7 +26,7 @@ from edi.persistence.sqlite.store import (
 ROOT = Path(__file__).resolve().parents[2]
 OPERATOR = ROOT / "tests" / "fixtures" / "operator"
 MIGRATIONS = ROOT / "migrations"
-SECRET = "local-provider-fixture"
+SECRET = "local-provider-fixture"  # pragma: allowlist secret
 SKILL = "structured-log-parser"
 VERSION = "00000000-0000-4000-8000-000000000010"
 _CANCEL = "cancel stops later use and does not delete recorded history"
