@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
+import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -36,8 +38,23 @@ def test_doctor_on_an_empty_directory_names_init(
 ) -> None:
     code, out, _err = _run(tmp_path, ["doctor"], capsys)
     assert code == 0
-    assert out == (FIXTURES / "doctor_missing.txt").read_text(encoding="utf-8")
+    assert out == _doctor_text("doctor_missing.txt")
+    assert "sandbox: unverified" in out
+    assert "container_security: not assumed" in out
     assert not (tmp_path / "state" / "identity.json").exists()
+
+
+def test_doctor_on_a_new_instance_stays_unverified(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, init, _err = _run(tmp_path, ["init"], capsys)
+    assert code == 0
+    code, out, _err = _run(tmp_path, ["doctor"], capsys)
+    assert code == 0
+    assert out == _doctor_text(
+        "doctor_ready.txt", instance=_value(init, "edi_instance_id")
+    )
+    assert "edi-evaluator" not in out
 
 
 def test_shell_flag_and_symlink_do_not_grant(
@@ -447,6 +464,19 @@ def _grant_count(tmp_path: Path) -> int:
         return len(list_workspace_grants(opened, now=NOW))
     finally:
         opened.close()
+
+
+def _doctor_text(name: str, instance: str = "") -> str:
+    version = sys.version_info
+    return (
+        (FIXTURES / name)
+        .read_text(encoding="utf-8")
+        .format(
+            python=f"{version.major}.{version.minor}.{version.micro}",
+            sqlite=sqlite3.sqlite_version,
+            instance=instance,
+        )
+    )
 
 
 def _value(text: str, name: str) -> str:

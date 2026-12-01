@@ -38,6 +38,14 @@ from edi.domain.errors import DomainError, DomainErrorCode
 from edi.evaluation.contracts import Workflow
 from edi.persistence.sqlite.store import PersistenceError
 
+_EXPERIMENT_APPROVE = (
+    "experiment approval allows generation and does not install a skill"
+)
+_EXPERIMENT_DENY = "experiment denial stops generation and does not install a skill"
+_PROMOTION_APPROVE = "promotion approval installs only the named digest"
+_PROMOTION_DENY = "promotion denial does not install a skill"
+_CANCEL = "cancel stops later use and does not delete recorded history"
+
 
 def register_evolution(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
@@ -160,8 +168,14 @@ def _dispatch(
             now=_now(),
             expires_at=expires_at,
         )
-        payload = {"run_id": run.id, "state": run.state}
-        _emit(state, f"run_id: {run.id}\nstate: {run.state}\n", args.json, payload)
+        consequence = _EXPERIMENT_APPROVE if approved else _EXPERIMENT_DENY
+        payload = {"consequence": consequence, "run_id": run.id, "state": run.state}
+        _emit(
+            state,
+            f"run_id: {run.id}\nstate: {run.state}\nconsequence: {consequence}\n",
+            args.json,
+            payload,
+        )
         return 0
     if command == "generate":
         secret = stored_secret(state) or ""
@@ -263,8 +277,22 @@ def _dispatch(
             now=_now(),
             expires_at=expires_at,
         )
-        payload = {"outcome": outcome, "run_id": str(args.run_id)}
-        _emit(state, f"run_id: {args.run_id}\noutcome: {outcome}\n", args.json, payload)
+        consequence = _PROMOTION_APPROVE if approved else _PROMOTION_DENY
+        payload = {
+            "consequence": consequence,
+            "outcome": outcome,
+            "run_id": str(args.run_id),
+        }
+        _emit(
+            state,
+            (
+                f"run_id: {args.run_id}\n"
+                f"outcome: {outcome}\n"
+                f"consequence: {consequence}\n"
+            ),
+            args.json,
+            payload,
+        )
         return 0
     if command == "install":
         installed = install_candidate(
@@ -318,10 +346,18 @@ def _dispatch(
         return 0
     if command == "cancel":
         cancelled = cancel_evolution(opened, str(args.run_id), now=_now())
-        cancelled_payload = {"run_id": cancelled.id, "state": cancelled.state}
+        cancelled_payload = {
+            "consequence": _CANCEL,
+            "run_id": cancelled.id,
+            "state": cancelled.state,
+        }
         _emit(
             state,
-            f"run_id: {cancelled.id}\nstate: {cancelled.state}\n",
+            (
+                f"run_id: {cancelled.id}\n"
+                f"state: {cancelled.state}\n"
+                f"consequence: {_CANCEL}\n"
+            ),
             args.json,
             cancelled_payload,
         )

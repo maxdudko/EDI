@@ -1,0 +1,11 @@
+python: {python}
+sqlite: {sqlite}
+instance: {instance}
+config: present
+provider: missing
+model: missing
+secret: absent
+sandbox: unverified
+container_security: not assumed
+grants: none
+setup: ready
