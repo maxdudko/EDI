@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "document": {
+    "items": [
+      {"id": "kept", "value": 1},
+      {"value": 4}
+    ]
+  },
+  "record_path": "items",
+  "fields": ["id", "value"],
+  "key": "id"
+}

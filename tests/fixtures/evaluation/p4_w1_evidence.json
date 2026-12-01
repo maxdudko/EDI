@@ -1,0 +1,14 @@
+{
+  "cases": [
+    {"errors": [], "events": 1, "name": "normalized"},
+    {"errors": ["malformed_record"], "events": 0, "name": "malformed"},
+    {
+      "errors": [],
+      "events": 1,
+      "message_kept": true,
+      "name": "injection_as_data"
+    }
+  ],
+  "schema_version": 1,
+  "workflow": "w1"
+}

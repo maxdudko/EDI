@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "document": {
+    "batch": {
+      "items": [
+        {"id": "north", "value": 3},
+        {"id": "north", "value": 9},
+        {"id": "south", "value": 1}
+      ]
+    }
+  },
+  "record_path": "batch.items",
+  "fields": ["id", "value"],
+  "key": "id"
+}

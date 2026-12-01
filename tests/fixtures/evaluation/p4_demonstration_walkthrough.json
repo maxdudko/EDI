@@ -1,0 +1,24 @@
+{
+  "family": "structured-data",
+  "schema_version": 1,
+  "workflows": [
+    {
+      "demo": "w1",
+      "host_official_pass": false,
+      "name": "w1",
+      "path": "official evolution"
+    },
+    {
+      "demo": "w2",
+      "host_official_pass": false,
+      "name": "w2",
+      "path": "manual oracle"
+    },
+    {
+      "demo": "w3",
+      "host_official_pass": false,
+      "name": "w3",
+      "path": "manual oracle"
+    }
+  ]
+}

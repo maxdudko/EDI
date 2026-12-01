@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {"errors": [], "integer_column": true, "name": "rows", "rows": 2},
+    {"errors": ["invalid_encoding"], "integer_column": false, "name": "invalid_encoding", "rows": 0},
+    {"errors": ["invalid_row"], "integer_column": false, "name": "wrong_columns", "rows": 0}
+  ],
+  "schema_version": 1,
+  "workflow": "w2"
+}

@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {"duplicate_count": 1, "errors": [], "name": "aggregate", "records": 2},
+    {"duplicate_count": 0, "errors": ["invalid_path"], "name": "invalid_path", "records": 0},
+    {"duplicate_count": 0, "errors": ["missing_field"], "name": "missing_key", "records": 1}
+  ],
+  "schema_version": 1,
+  "workflow": "w3"
+}
