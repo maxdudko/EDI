@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "policy": [
+    "A bundle digest is published only after the bytes are sealed. A failed write leaves no digest name.",
+    "Approval consume and the active pointer commit in one transaction. Closing an uncommitted connection keeps the previous pointer.",
+    "A sealed bundle with no version row is an orphan. Reconcile reports it and does not activate it. Orphan bytes are not deleted.",
+    "Copy-back links a complete temp file. A failed write unlinks that temp. The destination name is never partial, and an existing user file stays. A skill rollback does not undo a committed user file.",
+    "A halted official evaluation stores no report. Restart marks an unfinished task interrupted. An expired grant is refused before use."
+  ],
+  "faults": [
+    {
+      "boundary": "bundle_seal",
+      "module": "tests.integration.test_activation_store",
+      "test": "test_partial_bundle_write_does_not_publish_the_digest"
+    },
+    {
+      "boundary": "approval_consume",
+      "module": "tests.integration.test_evolution_promotion",
+      "test": "test_crash_boundaries_keep_the_approved_digest"
+    },
+    {
+      "boundary": "pointer_commit",
+      "module": "tests.integration.test_activation_store",
+      "test": "test_interrupted_transaction_keeps_the_old_pointer"
+    },
+    {
+      "boundary": "report_write",
+      "module": "tests.integration.test_report_store",
+      "test": "test_report_write_failure_leaves_the_version_packaged"
+    },
+    {
+      "boundary": "output_copy_back",
+      "module": "tests.integration.test_staging",
+      "test": "test_copy_back_write_failure_leaves_the_user_file"
+    }
+  ]
+}

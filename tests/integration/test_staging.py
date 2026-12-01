@@ -629,6 +629,35 @@ def test_root_swap_during_open_is_rejected(
     assert not list(tmp_path.rglob("result.json"))
 
 
+def test_copy_back_write_failure_leaves_the_user_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = _workspace(tmp_path)
+    kept = workspace / "kept.txt"
+    kept.write_bytes(ORIGINAL)
+    scratch = _scratch(tmp_path, VALID_OUTPUT)
+    authority, grant = _bound(workspace)
+
+    def fail_write(fd: int, payload: bytes) -> int:
+        del fd, payload
+        raise OSError("injected")
+
+    monkeypatch.setattr(os, "write", fail_write)
+    with pytest.raises(DomainError, match="cannot be created"):
+        commit_output(
+            authority,
+            grant.id,
+            scratch,
+            "out.json",
+            workspace,
+            "result.json",
+            now=NOW,
+        )
+    assert not (workspace / "result.json").exists()
+    assert kept.read_bytes() == ORIGINAL
+    assert [path.name for path in workspace.iterdir()] == ["kept.txt"]
+
+
 def test_copy_back_preserves_existing_partial_name(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
     existing = workspace / ".result.json.edi-partial"

@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "outcomes": [
+    {
+      "name": "halted_evaluation",
+      "result": "no PASS report",
+      "module": "tests.integration.test_evolution_failure",
+      "test": "test_halt_cancel_and_expiry_do_not_install"
+    },
+    {
+      "name": "hung_sandbox",
+      "result": "scratch removed",
+      "module": "tests.unit.test_skill_execute",
+      "test": "test_timeout_and_output_limit_clean_the_scratch"
+    },
+    {
+      "name": "expired_grant",
+      "result": "expired grant refused",
+      "module": "tests.unit.test_workspace_grants",
+      "test": "test_expired_grant_is_refused_before_staging"
+    },
+    {
+      "name": "restart",
+      "result": "unfinished task interrupted",
+      "module": "tests.integration.test_trusted_state",
+      "test": "test_restart_marks_unfinished_work_interrupted"
+    },
+    {
+      "name": "orphan",
+      "result": "orphan reported and inactive",
+      "module": "tests.integration.test_activation_store",
+      "test": "test_crash_after_seal_reports_an_orphan"
+    }
+  ]
+}

@@ -13,7 +13,14 @@ from pathlib import Path
 from typing import Literal, cast
 from uuid import uuid4
 
-from edi.application.config import model_ref
+from edi.application.config import (
+    ConfigError,
+    LocalConfig,
+    config_path,
+    dump_config,
+    load_config,
+    model_ref,
+)
 from edi.application.identity import (
     InstanceIdentity,
     identity_path,
@@ -223,11 +230,14 @@ def recover_promotions(
     return tuple(corrupt)
 
 
-def backup_state(state: TrustedState, dest: Path) -> None:
+def backup_state(
+    state: TrustedState, dest: Path, *, config_dir: Path | None = None
+) -> None:
     """Copy the database, identity file, and sealed bundles.
 
     The provider secret stays behind. A bundle whose bytes do not match its
-    digest name stops the backup.
+    digest name stops the backup. When config_dir is set, only the validated
+    config file is copied.
     """
     if state.connection.in_transaction:
         raise PersistenceError("backup requires a finished transaction")
@@ -241,10 +251,15 @@ def backup_state(state: TrustedState, dest: Path) -> None:
         target.close()
     write_private(dest / "identity.json", read_private(identity_path(state.state_dir)))
     _copy_bundles(state.state_dir / ARTIFACT_DIRNAME, dest / ARTIFACT_DIRNAME)
+    if config_dir is not None:
+        _copy_config(config_dir, dest)
 
 
-def restore_state(backup_dir: Path, state_dir: Path) -> sqlite3.Connection:
+def restore_state(
+    backup_dir: Path, state_dir: Path, *, config_dir: Path | None = None
+) -> sqlite3.Connection:
     """Rebuild an empty state directory. The instance id must match the identity file."""
+    prepared = _backup_config(backup_dir, config_dir)
     database = state_dir / DATABASE_FILENAME
     identity = identity_path(state_dir)
     artifacts = state_dir / ARTIFACT_DIRNAME
@@ -274,7 +289,49 @@ def restore_state(backup_dir: Path, state_dir: Path) -> sqlite3.Connection:
     if bound != loaded.id:
         connection.close()
         raise PersistenceError("restored instance does not match identity")
+    if prepared is not None:
+        if config_dir is None or prepared.instance_id != loaded.id:
+            connection.close()
+            raise PersistenceError("restored config does not match identity")
+        try:
+            _write_restored_config(config_dir, prepared)
+        except Exception:
+            connection.close()
+            raise
     return connection
+
+
+def _copy_config(config_dir: Path, dest: Path) -> None:
+    """Copy one validated config file. Other config-directory files stay put."""
+    path = config_path(config_dir)
+    if path.is_symlink() or not path.is_file():
+        raise PersistenceError("config file is not a regular file")
+    try:
+        loaded = load_config(path)
+    except ConfigError as exc:
+        raise PersistenceError("config file is not usable") from exc
+    write_private(dest / path.name, dump_config(loaded))
+
+
+def _backup_config(backup_dir: Path, config_dir: Path | None) -> LocalConfig | None:
+    """Validate a saved config before the restore writes any state."""
+    path = backup_dir / "config.json"
+    if config_dir is None and not path.exists():
+        return None
+    if config_dir is None or path.is_symlink() or not path.is_file():
+        raise PersistenceError("backup config is not a regular file")
+    target = config_path(config_dir)
+    if target.exists() or target.is_symlink():
+        raise PersistenceError("restore config target must be absent")
+    try:
+        return load_config(path)
+    except ConfigError as exc:
+        raise PersistenceError("config file is not usable") from exc
+
+
+def _write_restored_config(config_dir: Path, config: LocalConfig) -> None:
+    ensure_private_directory(config_dir)
+    write_private(config_path(config_dir), dump_config(config))
 
 
 def _copy_bundles(source: Path, dest: Path) -> None:

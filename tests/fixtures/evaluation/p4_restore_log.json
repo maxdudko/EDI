@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "active_pointer_restored": true,
+  "audit_task_referenced": true,
+  "config_instance_matches": true,
+  "live_corruption_not_restored": true,
+  "missing_bundle_fails_closed": true,
+  "secret_absent": true
+}

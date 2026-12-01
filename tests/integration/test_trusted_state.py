@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
 import shutil
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
+from edi.application.config import config_path, load_config
 from edi.application.identity import update_model
-from edi.application.secrets import install_secret
+from edi.application.secrets import SECRET_FILENAME, install_secret
 from edi.application.state import (
+    DATABASE_FILENAME,
     TrustedState,
     backup_state,
     load_task,
@@ -22,9 +25,12 @@ from edi.application.state import (
     save_task,
     set_task_status,
 )
+from edi.domain.canonical import seal
 from edi.domain.errors import DomainError
 from edi.domain.models import (
+    Approval,
     AuditEvent,
+    EvaluationReport,
     Execution,
     InstanceIdentity,
     LineageEvent,
@@ -35,11 +41,15 @@ from edi.domain.models import (
 from edi.persistence.sqlite.repositories import AuditRepository, InstanceRepository
 from edi.persistence.sqlite.store import (
     PersistenceError,
+    activate,
+    active_version_id,
     add_skill,
+    add_version,
     applied_migrations,
     apply_migrations,
     open_connection,
     read_bundle,
+    reconcile,
     store_bundle,
     transaction,
 )
@@ -48,6 +58,10 @@ ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "migrations"
 NOW = datetime(2026, 11, 16, 12, tzinfo=UTC)
 LATER = datetime(2026, 11, 16, 13, tzinfo=UTC)
+EXPIRES = NOW + timedelta(days=1)
+RESTORE_LOG = ROOT / "tests" / "fixtures" / "evaluation" / "p4_restore_log.json"
+SKILL = "structured-log-parser"
+VERSION = "00000000-0000-4000-8000-000000000010"
 FIXTURE = "local-provider-fixture"
 SOURCE = ROOT / "src" / "edi"
 
@@ -327,6 +341,85 @@ def test_backup_restores_sealed_bundles_and_reopens(tmp_path: Path) -> None:
         reopened.close()
 
 
+def test_backup_refuses_a_symlink_config(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    config_dir = tmp_path / "config"
+    state = open_state(state_dir, config_dir, MIGRATIONS, now=NOW)
+    config = config_path(config_dir)
+    config.unlink()
+    config.symlink_to(state_dir / "identity.json")
+    try:
+        with pytest.raises(PersistenceError, match="config"):
+            backup_state(state, tmp_path / "backup", config_dir=config_dir)
+    finally:
+        state.close()
+
+
+def test_restore_requires_a_config_target_when_the_backup_has_one(
+    tmp_path: Path,
+) -> None:
+    state_dir = tmp_path / "state"
+    config_dir = tmp_path / "config"
+    state = open_state(state_dir, config_dir, MIGRATIONS, now=NOW)
+    backup = tmp_path / "backup"
+    backup_state(state, backup, config_dir=config_dir)
+    state.close()
+    with pytest.raises(PersistenceError, match="config"):
+        restore_state(backup, tmp_path / "restored")
+    assert not (tmp_path / "restored").exists()
+
+
+def test_restore_log_keeps_config_and_fails_closed(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    config_dir = tmp_path / "config"
+    state = open_state(state_dir, config_dir, MIGRATIONS, now=NOW)
+    install_secret(state_dir, FIXTURE)
+    task = _save(state, "restore request")
+    data = b'{"bundle":"sealed"}'
+    digest = hashlib.sha256(data).hexdigest()
+    store = state_dir / "artifacts"
+    _activate(state, store, data, digest)
+    backup = tmp_path / "backup"
+    backup_state(state, backup, config_dir=config_dir)
+    names = sorted(path.name for path in backup.iterdir())
+    live = store / digest
+    live.chmod(0o600)
+    live.write_bytes(b'{"bundle":"changed"}')
+    state.close()
+
+    restored_dir = tmp_path / "restored"
+    restored_config = tmp_path / "restored-config"
+    connection = restore_state(backup, restored_dir, config_dir=restored_config)
+    restored_bytes = read_bundle(restored_dir / "artifacts", digest)
+    events = AuditRepository().list_for_task(connection, task.id)
+    loaded = load_config(config_path(restored_config))
+    pointer = active_version_id(connection, SKILL)
+    connection.close()
+    (restored_dir / "artifacts" / digest).unlink()
+    reopened = open_connection(restored_dir / DATABASE_FILENAME)
+    failed = reconcile(reopened, restored_dir / "artifacts", SKILL)
+    still_active = active_version_id(reopened, SKILL)
+    reopened.close()
+    config_text = (backup / "config.json").read_text(encoding="utf-8")
+    identity_text = (backup / "identity.json").read_text(encoding="utf-8")
+    observed = {
+        "schema_version": 1,
+        "active_pointer_restored": pointer == VERSION,
+        "audit_task_referenced": len(events) == 1 and events[0].task_id == task.id,
+        "config_instance_matches": loaded.instance_id == task.edi_instance_id,
+        "live_corruption_not_restored": restored_bytes == data
+        and live.read_bytes() != data,
+        "missing_bundle_fails_closed": failed.active_digest is None
+        and still_active == VERSION
+        and digest in failed.corrupt,
+        "secret_absent": SECRET_FILENAME not in names
+        and FIXTURE not in config_text
+        and FIXTURE not in identity_text,
+    }
+    assert names == ["artifacts", "config.json", "identity.json", DATABASE_FILENAME]
+    assert observed == json.loads(RESTORE_LOG.read_text(encoding="utf-8"))
+
+
 def test_backup_refuses_a_corrupt_bundle(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     state = open_state(state_dir, tmp_path / "config", MIGRATIONS, now=NOW)
@@ -341,6 +434,38 @@ def test_backup_refuses_a_corrupt_bundle(tmp_path: Path) -> None:
             backup_state(state, tmp_path / "backup")
     finally:
         state.close()
+
+
+def _activate(state: TrustedState, store: Path, data: bytes, digest: str) -> None:
+    add_skill(state.connection, SKILL)
+    store_bundle(store, data, digest)
+    add_version(state.connection, VERSION, SKILL, digest, "awaiting_approval")
+    report = EvaluationReport.model_validate(
+        {
+            "schema_version": 1,
+            "id": "00000000-0000-4000-8000-000000000005",
+            "run_id": "00000000-0000-4000-8000-000000000004",
+            "candidate_digest": digest,
+            "baseline": "unsupported",
+            "protocol_digest": "cd" * 32,
+            "image_digest": "ef" * 32,
+            "verdict": "PASS",
+        }
+    )
+    approval = Approval.model_validate(
+        {
+            "schema_version": 1,
+            "id": "00000000-0000-4000-8000-000000000006",
+            "run_id": report.run_id,
+            "candidate_digest": digest,
+            "report_digest": seal(report.model_dump(mode="json"))[1],
+            "permission_digest": "ab" * 32,
+            "decision": "APPROVED",
+            "expires_at": EXPIRES,
+            "consumed_at": None,
+        }
+    )
+    activate(state.connection, store, SKILL, VERSION, digest, report, approval, NOW)
 
 
 def _open(tmp_path: Path) -> TrustedState:
