@@ -1,0 +1,21 @@
+{
+  "confinement": "FAIL",
+  "corpus_role": "disclosed-v1-inventory",
+  "host_report": "spikes/p0-qualification/traces/release-security.json",
+  "image_algorithm": "sha256",
+  "image_digest": "bb05a10f65460fc563e269ecdcd92784796696c7091ef10a74fbe85636a69abb",
+  "inventory_digest": "aee829026b41a21067ccd4d4bc7a685bc2f6680fbd6ceea5524bcb4c775e87e2",
+  "lock_digest": "ca28f60920ec3e3c08d93d067ace9edcd3d48a68d7b9c4412fc59174396e829e",
+  "model_id": "gpt-5.6-luna",
+  "official": false,
+  "policy_digest": "unverified",
+  "protocol_digest": "323b20b2474189733744125996cdf3b1dfc3e531baf6d93ed9d572c1a06d4340",
+  "protocol_image_pin": "unbound",
+  "provider": "openai",
+  "quoted_on": "2026-11-13",
+  "release_allowed": false,
+  "schema_version": 1,
+  "source": "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
+  "usd_per_million_input": "0.20",
+  "usd_per_million_output": "1.20"
+}
