@@ -44,7 +44,7 @@ uv lock --check
 uv run detect-secrets scan --exclude-files 'tests/fixtures/secret_scan/dummy_secret\.txt' --exclude-lines '"(?:content_hash|[A-Za-z0-9_]*digest)"\s*:\s*"[0-9a-fA-F]{64}"' --exclude-lines '^(?:active_digest|digest|manual digest reused) = "[0-9a-fA-F]{64}"$' --exclude-lines '^secret(?:: | = ")(?:absent|present|unreadable)"?$' --exclude-lines '"decision":"[0-9a-fA-F]{64}"'
 ```
 
-`uv run pytest` collects `tests/unit` and `tests/integration`. A failing test exits non-zero. CI runs the same commands from a frozen lock.
+`uv run pytest` collects `tests/unit` and `tests/integration`. A failing test exits non-zero. CI runs the same commands from a frozen lock, including the secret scan.
 
 ## Exclusion policy
 

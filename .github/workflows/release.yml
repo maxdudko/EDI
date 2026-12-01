@@ -1,0 +1,35 @@
+name: release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - run: uv sync --frozen
+      - run: uv lock --check
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run mypy
+      - run: uv run pytest
+      - run: >-
+          uv run detect-secrets scan
+          --exclude-files 'tests/fixtures/secret_scan/dummy_secret\.txt'
+          --exclude-lines '"(?:content_hash|[A-Za-z0-9_]*digest)"\s*:\s*"[0-9a-fA-F]{64}"'
+          --exclude-lines '^(?:active_digest|digest|manual digest reused) = "[0-9a-fA-F]{64}"$'
+          --exclude-lines '^secret(?:: | = ")(?:absent|present|unreadable)"?$'
+          --exclude-lines '"decision":"[0-9a-fA-F]{64}"'
+      - run: >-
+          uv run python -m edi.security.release
+          --report spikes/p0-qualification/traces/release-security.json

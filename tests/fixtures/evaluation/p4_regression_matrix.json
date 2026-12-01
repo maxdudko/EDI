@@ -1,0 +1,271 @@
+{
+  "schema_version": 1,
+  "areas": [
+    {
+      "name": "state",
+      "positive": {
+        "module": "tests.integration.test_trusted_state",
+        "test": "test_fresh_install_reports_applied_migrations"
+      },
+      "negative": {
+        "module": "tests.integration.test_trusted_state",
+        "test": "test_invalid_relationships_are_rejected"
+      }
+    },
+    {
+      "name": "grant",
+      "positive": {
+        "module": "tests.integration.test_workspace_adapter",
+        "test": "test_commit_records_a_receipt_without_the_payload"
+      },
+      "negative": {
+        "module": "tests.unit.test_workspace_grants",
+        "test": "test_revoked_grant_is_refused_before_staging"
+      }
+    },
+    {
+      "name": "cost",
+      "positive": {
+        "module": "tests.unit.test_model_budget",
+        "test": "test_measured_usage_replaces_the_reservation"
+      },
+      "negative": {
+        "module": "tests.unit.test_model_budget",
+        "test": "test_unknown_usage_blocks_a_later_call_that_would_fit"
+      }
+    },
+    {
+      "name": "digest",
+      "positive": {
+        "module": "tests.unit.test_canonical",
+        "test": "test_reordered_keys_seal_to_the_same_digest"
+      },
+      "negative": {
+        "module": "tests.unit.test_canonical",
+        "test": "test_post_seal_byte_change_mismatches"
+      }
+    },
+    {
+      "name": "registry",
+      "positive": {
+        "module": "tests.integration.test_skill_registry",
+        "test": "test_discovery_returns_only_the_active_digest"
+      },
+      "negative": {
+        "module": "tests.integration.test_skill_registry",
+        "test": "test_enable_does_not_activate_and_refused_actors_do_not_write"
+      }
+    },
+    {
+      "name": "evaluator",
+      "positive": {
+        "module": "tests.integration.test_official_submission",
+        "test": "test_a_passing_submission_is_single_use_and_hides_answers"
+      },
+      "negative": {
+        "module": "tests.integration.test_official_submission",
+        "test": "test_not_ready_refuses_before_a_submission"
+      }
+    },
+    {
+      "name": "promotion",
+      "positive": {
+        "module": "tests.integration.test_evolution_promotion",
+        "test": "test_install_command_prints_the_digest"
+      },
+      "negative": {
+        "module": "tests.integration.test_promotion_review",
+        "test": "test_deny_and_failed_verdicts_do_not_grant_promotion"
+      }
+    },
+    {
+      "name": "cli",
+      "positive": {
+        "module": "tests.integration.test_cli_commands",
+        "test": "test_structured_task_and_redacted_inspection"
+      },
+      "negative": {
+        "module": "tests.integration.test_cli_commands",
+        "test": "test_denied_task_exits_nonzero"
+      }
+    }
+  ],
+  "contracts": [
+    {
+      "model": "LineageEvent",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_lineage_event_accepts_an_aware_timestamp"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_lineage_event_rejects_a_naive_timestamp"
+      }
+    },
+    {
+      "model": "InstanceIdentity",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_instance_identity_rejects_an_empty_lineage"
+      }
+    },
+    {
+      "model": "Task",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_bad_uuid_is_rejected"
+      }
+    },
+    {
+      "model": "PermissionGrant",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_absolute_permission_path_is_rejected"
+      }
+    },
+    {
+      "model": "Execution",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_negative_cost_is_rejected"
+      }
+    },
+    {
+      "model": "AuditEvent",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_noncanonical_audit_evidence_is_rejected"
+      }
+    },
+    {
+      "model": "SkillManifest",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_network_other_than_none_is_rejected"
+      }
+    },
+    {
+      "model": "ArtifactRef",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_bad_digest_is_rejected"
+      }
+    },
+    {
+      "model": "EvolutionRun",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_evolution_run_rejects_an_unknown_state"
+      }
+    },
+    {
+      "model": "EvaluationReport",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_evaluation_report_rejects_a_malformed_digest"
+      }
+    },
+    {
+      "model": "Approval",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_approval_rejects_a_malformed_digest"
+      }
+    },
+    {
+      "model": "ReuseEvidence",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_reuse_task_must_differ"
+      }
+    },
+    {
+      "model": "CapabilityContract",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_capability_contract_accepts_a_digest_pair"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_capability_contract_rejects_a_short_digest"
+      }
+    },
+    {
+      "model": "GapEvidence",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_gap_evidence_rejects_model_text"
+      }
+    },
+    {
+      "model": "ImprovementProposal",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_proposal_rejects_a_grant_action"
+      }
+    },
+    {
+      "model": "EvolutionProposal",
+      "positive": {
+        "module": "tests.unit.test_domain_contracts",
+        "test": "test_valid_fixture_is_accepted"
+      },
+      "negative": {
+        "module": "tests.unit.test_evolution_proposal",
+        "test": "test_network_and_shell_claims_are_rejected"
+      }
+    }
+  ]
+}

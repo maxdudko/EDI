@@ -13,6 +13,7 @@ from edi.domain.models import (
     Approval,
     ArtifactRef,
     AuditEvent,
+    CapabilityContract,
     DomainModel,
     EvaluationReport,
     EvolutionProposal,
@@ -21,6 +22,7 @@ from edi.domain.models import (
     GapEvidence,
     ImprovementProposal,
     InstanceIdentity,
+    LineageEvent,
     PermissionGrant,
     ReuseEvidence,
     SkillManifest,
@@ -68,6 +70,82 @@ def _assert_error(
 def test_valid_fixture_is_accepted(filename: str, model: type[DomainModel]) -> None:
     parsed = model.model_validate(_load(filename))
     assert parsed.schema_version == 1
+
+
+def test_capability_contract_accepts_a_digest_pair() -> None:
+    parsed = CapabilityContract.model_validate(
+        {
+            "schema_version": 1,
+            "purpose": "Parse structured application log records",
+            "input_schema_digest": "ab" * 32,
+            "output_schema_digest": "cd" * 32,
+        }
+    )
+    assert parsed.schema_version == 1
+    assert parsed.input_schema_digest == "ab" * 32
+    assert parsed.output_schema_digest == "cd" * 32
+
+
+def test_capability_contract_rejects_a_short_digest() -> None:
+    _assert_error(
+        {
+            "schema_version": 1,
+            "purpose": "Parse structured application log records",
+            "input_schema_digest": "ab",
+            "output_schema_digest": "cd" * 32,
+        },
+        CapabilityContract,
+        "malformed_identifier",
+    )
+
+
+def test_lineage_event_accepts_an_aware_timestamp() -> None:
+    parsed = LineageEvent.model_validate(
+        {
+            "schema_version": 1,
+            "recorded_at": "2026-11-16T12:00:00Z",
+            "model_ref": "openai/gpt-5.6-luna",
+        }
+    )
+    assert parsed.model_ref == "openai/gpt-5.6-luna"
+    assert parsed.recorded_at.tzinfo is not None
+
+
+def test_lineage_event_rejects_a_naive_timestamp() -> None:
+    with pytest.raises(ValidationError):
+        LineageEvent.model_validate(
+            {
+                "schema_version": 1,
+                "recorded_at": "2026-11-16T12:00:00",
+                "model_ref": "openai/gpt-5.6-luna",
+            }
+        )
+
+
+def test_instance_identity_rejects_an_empty_lineage() -> None:
+    payload = _load("instance_identity.json")
+    payload["lineage"] = []
+    with pytest.raises(ValidationError):
+        InstanceIdentity.model_validate(payload)
+
+
+def test_evaluation_report_rejects_a_malformed_digest() -> None:
+    payload = _load("evaluation_report.json")
+    payload["protocol_digest"] = "AB" * 32
+    _assert_error(payload, EvaluationReport, "malformed_identifier")
+
+
+def test_approval_rejects_a_malformed_digest() -> None:
+    payload = _load("approval.json")
+    payload["report_digest"] = "12"
+    _assert_error(payload, Approval, "malformed_identifier")
+
+
+def test_evolution_run_rejects_an_unknown_state() -> None:
+    payload = _load("evolution_run.json")
+    payload["state"] = "installed"
+    with pytest.raises(ValidationError):
+        EvolutionRun.model_validate(payload)
 
 
 def test_digest_baseline_is_accepted() -> None:
