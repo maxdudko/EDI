@@ -15,7 +15,7 @@ from edi.cli.main import main
 ROOT = Path(__file__).resolve().parents[2]
 RECORDS = ROOT / "tests" / "fixtures" / "agent" / "records.jsonl"
 FINDINGS = ROOT / "tests" / "fixtures" / "partner" / "findings.json"
-SECRET = "local-provider-fixture"
+SECRET = "local-provider-fixture"  # pragma: allowlist secret
 
 
 def test_partner_path_matches_the_operator_findings(
