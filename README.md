@@ -1,7 +1,52 @@
-# EDI v0.1 — Architecture Design Pack
+# EDI v0.1
 
-**Date:** 2026-11-10  
-**State:** Gate 0 is **confirmed** in [`docs/gate-0.md`](docs/gate-0.md). Spec Phase 0, the document gate, is closed. ADR-0001…0008 accept that intent; their implementation profiles stay **proposed**. Local CLI, workspace, model-gateway, agent-runtime, skill registry, evaluator, and promotion code is in the tree. The pinned provider is `gpt-5.6-luna` ([spikes/p0-07/REPORT.md](spikes/p0-07/REPORT.md)); a live task transcript is in [spikes/p1-live/REPORT.md](spikes/p1-live/REPORT.md). Sandbox host qualification and Evaluation Readiness remain `NOT_READY`. Phase 0–2 exit gates stay open until a `QUALIFIED` report from [spikes/p0-qualification/run-qualify.sh](spikes/p0-qualification/run-qualify.sh).
+EDI v0.1 is a local research prototype of verified reusable Python skills for one structured-data family. It is not an AI OS and not a model-weight result. Offline skill-evaluation rules were checked, and a host official PASS was not measured.
+
+Gate 0 is confirmed in [`docs/gate-0.md`](docs/gate-0.md). ADR-0001…0008 accept that intent; their implementation profiles stay proposed. Sandbox host qualification and Evaluation Readiness remain `NOT_READY`. The pinned provider is `gpt-5.6-luna` ([spikes/p0-07/REPORT.md](spikes/p0-07/REPORT.md)). Operator limits are in [`docs/threat-model.md`](docs/threat-model.md). Receipts are indexed in [`docs/evidence-index.md`](docs/evidence-index.md).
+
+## Prerequisites
+
+A Linux checkout with [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer can run the offline checks in [`CONTRIBUTING.md`](CONTRIBUTING.md). Those checks do not need an API key. A live `edi task run` needs a local `provider.secret` after `edi init`. EDI has no persistent daemon.
+
+## Data exposure
+
+The request text and the tool names can be sent to the pinned BYOK provider. Staged file bytes are not sent. `provider.secret` stays on the machine and is omitted from `edi backup`. Details are in [`docs/threat-model.md`](docs/threat-model.md).
+
+## Quickstart
+
+```bash
+uv sync
+export EDI_STATE_DIR=/tmp/edi-state
+export EDI_CONFIG_DIR=/tmp/edi-config
+mkdir -p workspace/logs
+cp tests/fixtures/agent/records.jsonl workspace/logs/records.jsonl
+
+uv run edi init
+uv run edi doctor
+uv run edi workspace grant workspace/logs --read --stage-input
+install -m 600 "$KEY_FILE" "$EDI_STATE_DIR/provider.secret"
+uv run edi task run "Summarize the records" --grant GRANT_ID --file records.jsonl
+uv run edi task show TASK_ID
+uv run edi audit TASK_ID
+uv run edi backup /tmp/edi-backup
+uv run edi uninstall --delete-data
+```
+
+`uv sync`, `edi init`, `edi doctor`, and `edi workspace grant` do not need a provider key. `edi doctor` prints `sandbox: unverified` and `container_security: not assumed`. Copy a key into `provider.secret` only when you intend to call the provider. Replace `GRANT_ID` and `TASK_ID` with the ids the previous commands print. `edi backup` writes a directory that does not yet exist. `edi uninstall` deletes the state and config directories only when `--delete-data` is present.
+
+## Skill lifecycle
+
+- Experiment approval allows generation and does not install a skill.
+- Promotion approval installs only the named digest.
+- Reuse is a later distinct task. A score is not approval, and approval is not reuse.
+- Rollback changes the skill pointer and does not restore user files.
+
+## Operational limits
+
+- EDI has no persistent daemon.
+- The sandbox stays unverified until a host qualification report allows release.
+- W1 is the only official-evolution code path. W2 and W3 are manual oracles.
+- A host official PASS was not measured. This is not a model-weight improvement.
 
 ## Read order
 
@@ -14,22 +59,7 @@
 
 ## CLI
 
-`edi` is the local command in [`src/edi/cli/main.py`](src/edi/cli/main.py). Handlers call application services. They do not choose a task transition, a grant, or a tool, and they do not call a provider. Setup and the engineering checks are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
-
-```bash
-uv sync
-export EDI_STATE_DIR=/tmp/edi-state
-export EDI_CONFIG_DIR=/tmp/edi-config
-mkdir -p workspace/logs
-cp tests/fixtures/agent/records.jsonl workspace/logs/records.jsonl
-
-uv run edi init
-uv run edi doctor
-uv run edi workspace grant workspace/logs --read --stage-input
-uv run edi task run "Summarize the records" --grant GRANT_ID --file records.jsonl
-uv run edi task show TASK_ID
-uv run edi audit TASK_ID
-```
+`edi` is the local command in [`src/edi/cli/main.py`](src/edi/cli/main.py). Handlers call application services. They do not choose a task transition, a grant, or a tool, and they do not call a provider. The command sequence is in Quickstart. Setup and the engineering checks are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 `EDI_STATE_DIR` and `EDI_CONFIG_DIR` select the instance directories. The defaults are `$XDG_DATA_HOME/edi` (or `~/.local/share/edi`) and `$XDG_CONFIG_HOME/edi` (or `~/.config/edi`). Every command also accepts `--state-dir` and `--config-dir`. `--json` prints canonical JSON of the public view. Text is the default. Errors go to stderr and exit 1. A secret stored in `provider.secret` is masked in that output and is never accepted as an argument.
 
@@ -37,7 +67,10 @@ uv run edi audit TASK_ID
 |---|---|
 | `edi init` | Create the local instance and print `edi_instance_id`. |
 | `edi config` | Print the instance id, provider, model id, and permission refs. Missing files print `missing configuration: run edi init` and create nothing. |
-| `edi doctor` | Report instance, config, secret status, and grant count. A missing instance exits 0 and names `edi init`. |
+| `edi doctor` | Report Python, SQLite, provider, model, secret status, `sandbox: unverified`, `container_security: not assumed`, and the grant count. A missing instance exits 0 and names `edi init`. Doctor does not treat a container as qualified. |
+| `edi backup DEST` | Copy SQLite, config, and artifacts into a new directory. `provider.secret` is omitted. |
+| `edi restore BACKUP` | Restore that backup into empty state and config directories. |
+| `edi uninstall --delete-data` | Delete the state and config directories. Without the flag, nothing is deleted. |
 | `edi identity` | Print the instance id and whether `provider.secret` is present, absent, or unreadable. |
 | `edi workspace grant PATH --read [--stage-input] [--commit-output] [--disclose] [--expires-at TIMESTAMP]` | Grant the typed relative directory. The scope is that path. `TIMESTAMP` is timezone-aware. An expiry at or before the command is refused and no grant row is written. |
 | `edi workspace list` | Print each grant id, scope, actions, and `active`, `revoked`, or `expired`. A grant with an expiry also prints `expires_at`. |
