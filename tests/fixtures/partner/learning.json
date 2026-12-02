@@ -1,0 +1,24 @@
+{
+  "blocks_technical_v0_1_tag": false,
+  "clusters": [
+    {
+      "inside_v0_1": false,
+      "name": "v0.2_computer_use",
+      "note": "Desktop control stays outside v0.1."
+    },
+    {
+      "inside_v0_1": true,
+      "name": "reliability",
+      "note": "The sandbox remains unverified."
+    },
+    {
+      "inside_v0_1": false,
+      "name": "b2b_hypothesis",
+      "note": "A B2B engine stays a separate hypothesis."
+    }
+  ],
+  "evidence_limit": "No external tester was recruited. This record is a synthetic-input dry run.",
+  "gate_changes": [],
+  "schema_version": 1,
+  "testers_recruited": 0
+}

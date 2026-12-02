@@ -1,0 +1,5 @@
+Read docs/threat-model.md before the session.
+edi doctor reporting sandbox: unverified is expected.
+This scope does not promise a qualified container.
+A host official PASS was not measured.
+Use a temporary state directory and synthetic files. Do not point EDI at private data.

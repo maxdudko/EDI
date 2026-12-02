@@ -1,0 +1,19 @@
+{
+  "category": "operator_feedback",
+  "correction_required": false,
+  "cost": "not_measured",
+  "inputs": "synthetic",
+  "permission_ux": "The grant is explicit. Doctor reports sandbox unverified before any provider call.",
+  "provider_call": false,
+  "schema_version": 1,
+  "steps": [
+    {"name": "init", "result": "success"},
+    {"name": "doctor", "result": "success", "sandbox": "unverified"},
+    {"name": "grant", "result": "success"},
+    {"name": "task_cancel", "result": "success"},
+    {"name": "backup", "result": "success", "provider_file": "omitted"},
+    {"name": "uninstall", "result": "success"}
+  ],
+  "task_recurrence": "not_observed",
+  "testers": "none"
+}
