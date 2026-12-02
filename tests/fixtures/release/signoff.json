@@ -1,0 +1,115 @@
+{
+  "image_algorithm": "sha256",
+  "image_digest": "bb05a10f65460fc563e269ecdcd92784796696c7091ef10a74fbe85636a69abb",
+  "readiness": "NOT_READY",
+  "release_allowed": false,
+  "rows": [
+    {
+      "blocking": false,
+      "id": "AC-01",
+      "note": "Local authorized task. Not a host holdout.",
+      "receipt": "spikes/p1-live/REPORT.md",
+      "status": "evidence"
+    },
+    {
+      "blocking": false,
+      "id": "AC-02",
+      "note": "Offline gap classification. Not a host official result.",
+      "receipt": "tests/fixtures/evaluation/phase3_demonstration.txt",
+      "status": "evidence"
+    },
+    {
+      "blocking": false,
+      "id": "AC-03",
+      "note": "Offline candidate creation. Not a host official result.",
+      "receipt": "tests/fixtures/evaluation/phase3_demonstration.txt",
+      "status": "evidence"
+    },
+    {
+      "blocking": true,
+      "id": "AC-04",
+      "note": "Host row is not_run. The pinned image is not qualified.",
+      "receipt": "tests/fixtures/evaluation/p4_reproduction_report.json",
+      "status": "blocked"
+    },
+    {
+      "blocking": false,
+      "id": "AC-05",
+      "note": "Offline proof that a score does not install a skill.",
+      "receipt": "tests/fixtures/evaluation/phase3_demonstration.txt",
+      "status": "evidence"
+    },
+    {
+      "blocking": false,
+      "id": "AC-06",
+      "note": "Offline reuse path. Not reuse of a host-promoted skill.",
+      "receipt": "tests/fixtures/evaluation/phase3_demonstration.txt",
+      "status": "evidence"
+    },
+    {
+      "blocking": false,
+      "id": "AC-07",
+      "note": "Offline rollback of the skill pointer. User files stay.",
+      "receipt": "tests/fixtures/evaluation/phase3_demonstration.txt",
+      "status": "evidence"
+    },
+    {
+      "blocking": false,
+      "id": "AC-08",
+      "note": "Negative tests for workspace, network, and copy-back.",
+      "receipt": "tests/fixtures/evaluation/p4_fault_matrix.json",
+      "status": "evidence"
+    },
+    {
+      "blocking": true,
+      "id": "AC-09",
+      "note": "W1-W3 demos exist. host_official_pass is false.",
+      "receipt": "tests/fixtures/evaluation/p4_demonstration_walkthrough.json",
+      "status": "blocked"
+    },
+    {
+      "blocking": false,
+      "id": "AC-10",
+      "note": "Pins exist. Measured evolution spend is null.",
+      "receipt": "tests/fixtures/evaluation/p4_reproducibility_manifest.json",
+      "status": "evidence"
+    },
+    {
+      "blocking": false,
+      "id": "identity",
+      "note": "Stable local instance. Model settings do not mint a new id.",
+      "receipt": "tests/fixtures/cli/doctor_ready.txt",
+      "status": "evidence"
+    },
+    {
+      "blocking": true,
+      "id": "security_qualification",
+      "note": "Confinement FAIL. Release is not allowed.",
+      "receipt": "spikes/p0-qualification/traces/release-security.json",
+      "status": "blocked"
+    },
+    {
+      "blocking": true,
+      "id": "corpus_isolation",
+      "note": "In-repository inventory is disclosed, not an official holdout.",
+      "receipt": "tests/fixtures/evaluation/p4_reproducibility_manifest.json",
+      "status": "blocked"
+    },
+    {
+      "blocking": true,
+      "id": "host_enforcement",
+      "note": "Host sandbox enforcement was not verified.",
+      "receipt": "tests/fixtures/evaluation/p4_interruption_log.json",
+      "status": "blocked"
+    },
+    {
+      "blocking": false,
+      "id": "P4-07",
+      "note": "Optional. testers_recruited is 0.",
+      "receipt": "tests/fixtures/partner/learning.json",
+      "status": "evidence"
+    }
+  ],
+  "schema_version": 1,
+  "tag_allowed": false
+}
