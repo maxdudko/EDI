@@ -215,11 +215,11 @@ def test_promoted_skill_stays_in_the_sandbox(tmp_path: Path) -> None:
     assert ran.digest == digest
     assert ran.version_id == version_id
     assert ran.receipt.image_digest == "sha256:" + str(image[0])
-    launch = next(command for command in seen if "run" in command[:4])
-    name = launch[launch.index("--name") + 1]
-    assert launch == argv(
-        build_spec(binding, "promoted"), docker=("docker",), name=name
+    launch = next(
+        command for command in seen if len(command) > 1 and command[1] == "start"
     )
+    name = launch[launch.index("--id") + 1]
+    assert launch == argv(build_spec(binding, "promoted"), name=name)
     assert "--privileged" not in launch
     assert "--volume" not in launch
     assert "docker.sock" not in " ".join(launch)

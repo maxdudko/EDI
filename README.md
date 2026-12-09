@@ -44,7 +44,7 @@ uv run edi uninstall --delete-data
 ## Operational limits
 
 - EDI has no persistent daemon.
-- The sandbox stays unverified until a host qualification report allows release.
+- The skill runner is Firecracker. The sandbox stays unverified until a host qualification report allows release. A missing `/dev/kvm`, an unpinned binary, or a digest mismatch refuses the job.
 - W1 is the only official-evolution code path. W2 and W3 are manual oracles.
 - A host official PASS was not measured. This is not a model-weight improvement.
 
@@ -67,7 +67,7 @@ uv run edi uninstall --delete-data
 |---|---|
 | `edi init` | Create the local instance and print `edi_instance_id`. |
 | `edi config` | Print the instance id, provider, model id, and permission refs. Missing files print `missing configuration: run edi init` and create nothing. |
-| `edi doctor` | Report Python, SQLite, provider, model, secret status, `sandbox: unverified`, `container_security: not assumed`, and the grant count. A missing instance exits 0 and names `edi init`. Doctor does not treat a container as qualified. |
+| `edi doctor` | Report Python, SQLite, provider, model, secret status, `sandbox: unverified`, `container_security: not assumed`, and the grant count. A missing instance exits 0 and names `edi init`. Doctor does not treat Firecracker as qualified. |
 | `edi backup DEST` | Copy SQLite, config, and artifacts into a new directory. `provider.secret` is omitted. |
 | `edi restore BACKUP` | Restore that backup into empty state and config directories. |
 | `edi uninstall --delete-data` | Delete the state and config directories. Without the flag, nothing is deleted. |

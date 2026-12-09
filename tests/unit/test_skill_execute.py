@@ -114,10 +114,10 @@ def _fails(
     assert not scratch.exists()
     assert seen
     assert all(source not in item for command in seen for item in command)
-    runs = [command for command in seen if len(command) > 1 and command[1] == "run"]
+    runs = [command for command in seen if len(command) > 1 and command[1] == "start"]
     assert runs
     assert all("sha256:" + package.image_digest in command for command in runs)
-    assert any(command[1] == "rm" for command in seen if len(command) > 1)
+    assert any(command[1] == "stop" for command in seen if len(command) > 1)
 
 
 def test_missing_counters_are_a_typed_failure(tmp_path: Path) -> None:

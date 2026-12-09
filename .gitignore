@@ -30,3 +30,4 @@ secrets.toml
 *.key
 
 workspace
+release-v1.18.0-x86_64

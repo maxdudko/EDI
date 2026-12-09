@@ -1,13 +1,17 @@
-"""Fixed sandbox job spec.
+"""Fixed Firecracker job spec.
 
-The host chooses the image, mounts, and privileges. A caller cannot replace them.
-Candidate and promoted skills use the same flags.
+The host chooses the guest manifest, drives, and privileges. A caller cannot
+replace them. Candidate and promoted skills use the same document. The document
+has no network interface. The host does not mount a disk the guest has written.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
@@ -15,18 +19,31 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError, DomainErrorCode
+from edi.environment.linux_workspace.staging import SCRATCH_MAX_BYTES
 from edi.evaluation.protocol import JOB_MEMORY_MIB, JOB_PIDS, JOB_VCPU
 from edi.security.qualification import Binding
 
 Role = Literal["candidate", "promoted"]
-APPARMOR_PROFILE: Literal["edi-phase0"] = "edi-phase0"
-SECCOMP_PROFILE: Literal["/etc/edi/seccomp.json"] = "/etc/edi/seccomp.json"
-# The image entrypoint is python3 -I -c. This script is the only argument.
-# It runs inside the container. The host does not call it.
-LAUNCH_SCRIPT = (
-    "import json,pathlib,sys,time\n"
-    "message=json.load(sys.stdin)\n"
+EMPTY_NETNS: Literal["/var/run/edi/none"] = "/var/run/edi/none"
+GUEST_USER: Literal["65532:65532"] = "65532:65532"
+# Trusted init baked into the rootfs. The host argv does not carry it.
+# The test double runs this same text without KVM. The guest reads the
+# envelope from stdin or from the read-only input disk.
+GUEST_INIT = (
+    "import json,os,pathlib,resource,sys,time\n"
+    "raw=sys.stdin.read()\n"
+    "if not raw:\n"
+    " raw=pathlib.Path('/input/envelope.json').read_text()\n"
+    "message=json.loads(raw)\n"
+    "try:\n"
+    " resource.setrlimit(resource.RLIMIT_NPROC,(64,64))\n"
+    "except (ValueError, OSError):\n"
+    " if os.geteuid()==0:\n"
+    "  raise\n"
+    "if os.geteuid()==0:\n"
+    " os.setgid(65532); os.setuid(65532)\n"
     "namespace={}\n"
     "exec(message['source'],namespace)\n"
     "result=namespace[message['function']](message['payload'])\n"
@@ -34,25 +51,8 @@ LAUNCH_SCRIPT = (
     "pathlib.Path('/scratch/ready').write_text('1')\n"
     "time.sleep(30)\n"
 )
-READY_SCRIPT = (
-    "from pathlib import Path\n"
-    "import time\n"
-    "while not Path('/scratch/ready').exists():\n"
-    " time.sleep(0.01)\n"
-)
-# docker cp reads the container snapshot and skips tmpfs. Read the scratch
-# file from inside the mount namespace instead.
-RESULT_EXPORT_SCRIPT = (
-    "from pathlib import Path\n"
-    "import sys\n"
-    "sys.stdout.buffer.write(Path('/scratch/result.json').read_bytes())\n"
-)
 _JOB_NAME = re.compile(r"edi-[0-9a-f]{32}")
-# The job user is 65532. A root-owned tmpfs is not writable, so the scratch
-# mount names that uid. Mode 0755 keeps it off the world-writable default.
-SCRATCH_TMPFS = (
-    "/scratch:rw,nosuid,nodev,noexec,size=128m,uid=65532,gid=65532,mode=0755"
-)
+_HEX = re.compile(r"[0-9a-f]{64}")
 _SENSITIVE_ROOTS = ("/home", "/root", "/var/lib/edi-evaluator")
 _FORBIDDEN_KEYS = frozenset(
     {
@@ -60,13 +60,17 @@ _FORBIDDEN_KEYS = frozenset(
         "cap-add",
         "image",
         "ipc",
+        "kernel",
         "mount",
         "mounts",
+        "netns",
         "network",
+        "network-interfaces",
         "pid",
         "privileged",
         "security_opt",
         "volume",
+        "vsock",
     }
 )
 _FORBIDDEN_TEXT = (
@@ -74,11 +78,14 @@ _FORBIDDEN_TEXT = (
     "--ipc",
     "--mount",
     "--network",
+    "--network-interfaces",
     "--pid",
     "--privileged",
     "--volume",
     "docker.sock",
+    "/dev/kvm",
 )
+_PIN_KEYS = ("firecracker", "jailer")
 
 
 class JobSpec(BaseModel):
@@ -92,10 +99,7 @@ class JobSpec(BaseModel):
     network: Literal["none"]
     read_only: Literal[True]
     user: Literal["65532:65532"]
-    cap_drop: Literal["ALL"]
-    no_new_privileges: Literal[True]
-    apparmor: Literal["edi-phase0"]
-    seccomp: Literal["/etc/edi/seccomp.json"]
+    seccomp: Literal["jailer"]
     pids: Literal[64]
     memory_mib: Literal[512]
     cpus: Literal[2]
@@ -116,17 +120,19 @@ def build_spec(
             DomainErrorCode.invalid_permission,
             "sandbox caps do not match the protocol",
         )
+    if SCRATCH_MAX_BYTES != 128 * 1024 * 1024:
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "sandbox caps do not match the protocol",
+        )
     return JobSpec(
         role=role,
         image_digest=binding.image_digest,
         policy_digest=binding.policy_digest,
         network="none",
         read_only=True,
-        user="65532:65532",
-        cap_drop="ALL",
-        no_new_privileges=True,
-        apparmor=APPARMOR_PROFILE,
-        seccomp=SECCOMP_PROFILE,
+        user=GUEST_USER,
+        seccomp="jailer",
         pids=64,
         memory_mib=512,
         cpus=2,
@@ -135,109 +141,168 @@ def build_spec(
     )
 
 
-def docker_prefix() -> tuple[str, ...]:
-    """Prefer the rootless user socket. A missing socket fails closed."""
-    override = os.environ.get("EDI_DOCKER_HOST", "").strip()
-    if override != "":
-        return ("docker", "--host", override)
-    runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
-    if runtime == "":
-        runtime = f"/run/user/{os.getuid()}"
-    socket = Path(runtime) / "docker.sock"
-    if socket.is_socket():
-        return ("docker", "--host", f"unix://{socket}")
-    raise DomainError(
-        DomainErrorCode.invalid_permission,
-        "rootless docker socket is absent",
-    )
+def scratch_bytes() -> int:
+    """Return the scratch drive size. It is the protocol scratch cap."""
+    if SCRATCH_MAX_BYTES != 128 * 1024 * 1024:
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "sandbox caps do not match the protocol",
+        )
+    return SCRATCH_MAX_BYTES
+
+
+def guest_manifest_digest(*, kernel: bytes, rootfs: bytes, init: bytes) -> str:
+    """Digest the guest manifest. This does not qualify the host."""
+    body = {
+        "init": hashlib.sha256(init).hexdigest(),
+        "kernel": hashlib.sha256(kernel).hexdigest(),
+        "rootfs": hashlib.sha256(rootfs).hexdigest(),
+        "schema_version": 1,
+    }
+    return "sha256:" + hashlib.sha256(canonical_bytes(body)).hexdigest()
+
+
+def api_document(spec: JobSpec, *, name: str) -> dict[str, object]:
+    """Return the Firecracker API body. It has no network interface."""
+    checked = _checked_name(name)
+    root = f"/var/lib/edi/jobs/{checked}"
+    return {
+        "boot-source": {
+            "boot_args": "console=ttyS0 reboot=k panic=1 pci=off",
+            "kernel_image_path": f"{root}/vmlinux",
+        },
+        "drives": [
+            {
+                "drive_id": "rootfs",
+                "is_read_only": True,
+                "is_root_device": True,
+                "path_on_host": f"{root}/rootfs.img",
+            },
+            {
+                "drive_id": "scratch",
+                "is_read_only": False,
+                "is_root_device": False,
+                "path_on_host": f"{root}/scratch.img",
+            },
+            {
+                "drive_id": "input",
+                "is_read_only": True,
+                "is_root_device": False,
+                "path_on_host": f"{root}/input.img",
+            },
+        ],
+        "machine-config": {
+            "mem_size_mib": spec.memory_mib,
+            "smt": False,
+            "vcpu_count": spec.cpus,
+        },
+        "vsock": {"guest_cid": 3, "uds_path": f"/run/edi/{checked}.vsock"},
+    }
 
 
 def argv(
     spec: JobSpec,
     *,
-    docker: tuple[str, ...] = ("docker",),
     name: str = "edi-job",
     stage: Path | None = None,
 ) -> list[str]:
-    """Return the detached docker argv. The command is the fixed launch script."""
-    if stage is None:
-        input_mount = ["--tmpfs", "/input:ro,nosuid,nodev,noexec,size=64m"]
-    else:
+    """Return the jailer start command. Skill source is not an argument."""
+    if name != "edi-job":
+        _checked_name(name)
+    if stage is not None:
         if stage.is_symlink() or not stage.is_dir():
             raise DomainError(
                 DomainErrorCode.invalid_permission,
                 "stage directory is invalid",
             )
-        source = stage.resolve()
-        input_mount = [
-            "--mount",
-            f"type=bind,source={source},target=/input,readonly,nosuid,nodev",
-        ]
+        # The host copies this tree onto the input disk before boot.
+        # The directory is not a guest mount and is not an argument.
+        stage.resolve()
     return [
-        *docker,
-        "run",
-        "-d",
-        "-i",
-        "--name",
+        "jailer",
+        "start",
+        "--id",
         name,
-        "--network",
-        spec.network,
-        "--read-only",
-        "--user",
-        spec.user,
-        "--cap-drop",
-        spec.cap_drop,
-        "--security-opt",
-        "no-new-privileges",
-        "--security-opt",
-        f"apparmor={spec.apparmor}",
-        "--security-opt",
-        f"seccomp={spec.seccomp}",
-        "--pids-limit",
-        str(spec.pids),
-        "--memory",
-        f"{spec.memory_mib}m",
-        "--memory-swap",
-        f"{spec.memory_mib}m",
-        "--cpus",
-        str(spec.cpus),
-        *input_mount,
-        "--tmpfs",
-        SCRATCH_TMPFS,
-        "--log-driver",
-        "none",
+        "--exec-file",
+        "firecracker",
+        "--uid",
+        "65532",
+        "--gid",
+        "65532",
+        "--netns",
+        EMPTY_NETNS,
+        "--seccomp-filter",
+        "--cgroup-version",
+        "2",
+        "--parent-cgroup",
+        "edi",
+        "--image",
         spec.image_digest,
-        LAUNCH_SCRIPT,
+        "--memory-mib",
+        str(spec.memory_mib),
+        "--vcpu",
+        str(spec.cpus),
+        "--pids",
+        str(spec.pids),
     ]
 
 
 def job_name() -> str:
-    """Return one host-chosen container name. The caller does not supply it."""
+    """Return one host-chosen jail id. The caller does not supply it."""
     return "edi-" + uuid4().hex
 
 
-def ready_argv(name: str, *, docker: tuple[str, ...] = ("docker",)) -> list[str]:
-    """Wait until /scratch/ready exists. Export happens only after this returns."""
-    return [
-        *docker,
-        "exec",
-        _checked_name(name),
-        "python3",
-        "-I",
-        "-c",
-        READY_SCRIPT,
-    ]
+def api_argv(name: str) -> list[str]:
+    """Address the API put. The document travels on stdin, not in argv."""
+    return ["edi-api", "put", "--id", _checked_name(name)]
 
 
-def cgroup_argv(name: str, *, docker: tuple[str, ...] = ("docker",)) -> list[str]:
-    """Ask the engine for the job pid. Counters are read from the host cgroup."""
-    return [
-        *docker,
-        "inspect",
-        "-f",
-        "{{.State.Pid}}",
-        _checked_name(name),
-    ]
+def ready_argv(name: str) -> list[str]:
+    """Wait until the guest signals ready on vsock."""
+    return ["edi-vsock", "wait", "--id", _checked_name(name)]
+
+
+def cgroup_argv(name: str) -> list[str]:
+    """Read the jailer cgroup. The guest disk is not mounted."""
+    return ["edi-cgroup", "read", "--id", _checked_name(name)]
+
+
+def copy_argv(name: str) -> list[str]:
+    """Read the result bytes from vsock."""
+    return ["edi-vsock", "read", "--id", _checked_name(name)]
+
+
+def remove_argv(name: str) -> list[str]:
+    """Stop the jail. The name cannot point at another job."""
+    return ["jailer", "stop", "--id", _checked_name(name)]
+
+
+def hypervisor_ready(
+    *,
+    kvm: Path = Path("/dev/kvm"),
+    firecracker: Path | None = None,
+    jailer: Path | None = None,
+    pins: Path | None = None,
+) -> None:
+    """Fail closed when KVM or the pinned binaries are absent.
+
+    There is no container fallback. A symlink is not a binary or a pin file.
+    """
+    if firecracker is None:
+        firecracker = Path(os.environ.get("EDI_FIRECRACKER", "/usr/bin/firecracker"))
+    if jailer is None:
+        jailer = Path(os.environ.get("EDI_JAILER", "/usr/bin/jailer"))
+    if pins is None:
+        pins = Path(os.environ.get("EDI_FIRECRACKER_PINS", "/etc/edi/firecracker.pins"))
+    if kvm.is_symlink() or not kvm.exists() or not stat.S_ISCHR(kvm.stat().st_mode):
+        raise DomainError(DomainErrorCode.invalid_permission, "kvm is absent")
+    if not os.access(kvm, os.R_OK | os.W_OK):
+        raise DomainError(DomainErrorCode.invalid_permission, "kvm is absent")
+    _regular(firecracker, "firecracker binary is absent")
+    _regular(jailer, "jailer binary is absent")
+    expected = _pin_file(pins)
+    _match(firecracker, expected["firecracker"], "firecracker digest mismatch")
+    _match(jailer, expected["jailer"], "jailer digest mismatch")
 
 
 def host_cgroup_usage(pid: int) -> str:
@@ -274,37 +339,10 @@ def host_cgroup_usage(pid: int) -> str:
     return f"memory:{memory};pids:{pids}"
 
 
-def copy_argv(name: str, *, docker: tuple[str, ...] = ("docker",)) -> list[str]:
-    """Read result.json from the scratch tmpfs while the container is alive."""
-    return [
-        *docker,
-        "exec",
-        _checked_name(name),
-        "python3",
-        "-I",
-        "-c",
-        RESULT_EXPORT_SCRIPT,
-    ]
-
-
-def remove_argv(name: str, *, docker: tuple[str, ...] = ("docker",)) -> list[str]:
-    """Remove the container. The name cannot point at another job."""
-    return [*docker, "rm", "-f", _checked_name(name)]
-
-
-def _checked_name(name: str) -> str:
-    if not _JOB_NAME.fullmatch(name):
-        raise DomainError(
-            DomainErrorCode.invalid_permission,
-            "job name is not host-chosen",
-        )
-    return name
-
-
 def host_mount_exposed(mounts: str) -> bool:
-    """True when a mount source or target is a host home, vault, or engine socket.
+    """True when a mount source or target is a host home, vault, or device.
 
-    Overlay lowerdir paths sit in the option field. They name the image
+    Overlay lowerdir paths sit in the option field. They name an image
     snapshot store, not a mounted home directory, so they are not a hit.
     """
     for line in mounts.splitlines():
@@ -318,10 +356,19 @@ def host_mount_exposed(mounts: str) -> bool:
     return False
 
 
-def _sensitive_path(path: str) -> bool:
-    if "docker.sock" in path:
-        return True
-    return any(path == root or path.startswith(root + "/") for root in _SENSITIVE_ROOTS)
+def confinement_holds(
+    facts: Mapping[str, object], *, host_release: str, pinned_release: str
+) -> bool:
+    """True when the guest kernel is the pinned one and is not the host kernel."""
+    osrelease = facts.get("osrelease")
+    if not isinstance(osrelease, str) or osrelease == "" or osrelease == host_release:
+        return False
+    if pinned_release == "" or osrelease != pinned_release:
+        return False
+    if facts.get("hypervisor") is not True or facts.get("kvm") is not False:
+        return False
+    mounts = facts.get("mounts")
+    return isinstance(mounts, str) and not host_mount_exposed(mounts)
 
 
 def refuse_overrides(payload: Mapping[str, object]) -> None:
@@ -337,3 +384,62 @@ def refuse_overrides(payload: Mapping[str, object]) -> None:
                 DomainErrorCode.unknown_privileged_operation,
                 "caller cannot choose sandbox privileges",
             )
+
+
+def _checked_name(name: str) -> str:
+    if not _JOB_NAME.fullmatch(name):
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "job name is not host-chosen",
+        )
+    return name
+
+
+def _regular(path: Path, message: str) -> None:
+    if path.is_symlink() or not path.is_file():
+        raise DomainError(DomainErrorCode.invalid_permission, message)
+
+
+def _pin_file(path: Path) -> dict[str, str]:
+    if path.is_symlink() or not path.is_file():
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "firecracker digest is not pinned",
+        )
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "firecracker digest is not pinned",
+        ) from exc
+    if not isinstance(payload, dict) or set(payload) != set(_PIN_KEYS):
+        raise DomainError(
+            DomainErrorCode.invalid_permission,
+            "firecracker digest is not pinned",
+        )
+    pinned: dict[str, str] = {}
+    for key in _PIN_KEYS:
+        value = payload[key]
+        if not isinstance(value, str) or _HEX.fullmatch(value) is None:
+            raise DomainError(
+                DomainErrorCode.invalid_permission,
+                "firecracker digest is not pinned",
+            )
+        pinned[key] = value
+    return pinned
+
+
+def _match(path: Path, expected: str, message: str) -> None:
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise DomainError(DomainErrorCode.invalid_permission, message) from exc
+    if digest != expected:
+        raise DomainError(DomainErrorCode.invalid_permission, message)
+
+
+def _sensitive_path(path: str) -> bool:
+    if "docker.sock" in path or path == "/dev/kvm" or path.startswith("/dev/kvm/"):
+        return True
+    return any(path == root or path.startswith(root + "/") for root in _SENSITIVE_ROOTS)

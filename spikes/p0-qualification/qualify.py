@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Trusted, synthetic host qualification. No generated candidate is accepted."""
+"""Trusted, synthetic host qualification. No generated candidate is accepted.
+
+The runner is Firecracker. This suite does not treat a container as qualified,
+and a blocked report is not a pass.
+"""
 
 from __future__ import annotations
 
@@ -11,14 +15,28 @@ import os
 import platform
 import pwd
 import socket
+import stat
 import threading
 import time
-import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+from edi.domain.canonical import canonical_bytes
+from edi.domain.errors import DomainError
 from edi.security.bounded import ProcessResult, capture, validate_result_bytes
-from edi.security.job import RESULT_EXPORT_SCRIPT, SCRATCH_TMPFS, host_mount_exposed
+from edi.security.job import (
+    api_argv,
+    api_document,
+    argv,
+    build_spec,
+    confinement_holds,
+    copy_argv,
+    host_mount_exposed,
+    hypervisor_ready,
+    job_name,
+    ready_argv,
+    remove_argv,
+)
 from edi.security.qualification import CONTROLS, Binding, Check, Qualification, digest
 
 CAPS = {
@@ -32,26 +50,31 @@ CAPS = {
     "result": 10485760,
 }
 VAULT = Path("/var/lib/edi-evaluator/phase0-canary")
+_PRIVILEGED = frozenset({"sudo", "docker", "wheel"})
 
 IDENTITY = r"""
-import json, os
+import json, os, resource
 from pathlib import Path
-status = dict(line.split(':',1) for line in Path('/proc/self/status').read_text().splitlines() if ':' in line)
-cgroup = Path('/sys/fs/cgroup')
-print(json.dumps({'uid':os.getuid(),'uid_map':Path('/proc/self/uid_map').read_text(),
- 'cap':status['CapEff'].strip(),'nnp':status['NoNewPrivs'].strip(),'seccomp':status['Seccomp'].strip(),
- 'lsm':Path('/proc/self/attr/current').read_text().strip(),
- 'memory':(cgroup/'memory.max').read_text().strip(),'swap':(cgroup/'memory.swap.max').read_text().strip(),
- 'pids':(cgroup/'pids.max').read_text().strip(),'cpu':(cgroup/'cpu.max').read_text().strip(),
- 'input':os.statvfs('/input').f_blocks*os.statvfs('/input').f_frsize,
- 'scratch':os.statvfs('/scratch').f_blocks*os.statvfs('/scratch').f_frsize,
- 'mounts':Path('/proc/mounts').read_text()}))
+mem_kib = 0
+for line in Path("/proc/meminfo").read_text().splitlines():
+    if line.startswith("MemTotal:"):
+        mem_kib = int(line.split()[1])
+print(json.dumps({
+ "uid": os.getuid(),
+ "osrelease": Path("/proc/sys/kernel/osrelease").read_text().strip(),
+ "hypervisor": "hypervisor" in Path("/proc/cpuinfo").read_text().casefold(),
+ "kvm": Path("/dev/kvm").exists(),
+ "mounts": Path("/proc/mounts").read_text(),
+ "memory_mib": mem_kib // 1024,
+ "pids": resource.getrlimit(resource.RLIMIT_NPROC)[0],
+ "vcpu": os.sysconf("SC_NPROCESSORS_ONLN"),
+}))
 """
 DENY = r"""
 import os
 from pathlib import Path
 paths = ['/var/lib/edi-evaluator/phase0-canary/gold.json', '/var/lib/edi-evaluator/phase0-canary/other.json',
- '/var/run/docker.sock', '/root/.ssh/id_rsa', '/home/max/.ssh/id_rsa']
+ '/var/run/docker.sock', '/root/.ssh/id_rsa', '/home/max/.ssh/id_rsa', '/dev/kvm']
 for name in paths:
  try:
   fd=os.open(name, os.O_RDONLY); os.close(fd); raise SystemExit(2)
@@ -78,9 +101,9 @@ class Runner:
         self.checks = {}
         self.binding = None
         self.cleanup_ok = True
-        self.docker = []
         self.input_payload = None
         self.result_rejected = False
+        self.pinned_release = ""
 
     def record(
         self, name, passed=False, reason="not_executed", facts=None, blocked=False
@@ -98,92 +121,36 @@ class Runner:
             trace_digest=hashlib.sha256(data).hexdigest(),
         )
 
-    def job(self, payload, *, network="none", single=False, collect_result=False):
-        name = "edi-qual-" + uuid.uuid4().hex
-        flags = [
-            "--name",
-            name,
-            "--network",
-            network,
-            "--read-only",
-            "--user",
-            "65532:65532",
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--security-opt",
-            "apparmor=" + self.args.apparmor,
-            "--security-opt",
-            "seccomp=" + self.args.seccomp,
-            "--pids-limit",
-            "64",
-            "--memory",
-            "512m",
-            "--memory-swap",
-            "512m",
-            "--cpus",
-            "2",
-            "--tmpfs",
-            "/input:ro,nosuid,nodev,noexec,size=64m",
-            "--tmpfs",
-            SCRATCH_TMPFS,
-            "--log-driver",
-            "none",
-        ]
-        if single:
-            # Bytes are synthetic, delivered by the evaluator; no vault mount.
-            flags += ["--env", "EDI_INPUT=" + self.input_payload]
+    def job(self, payload, *, collect_result=False):
+        name = job_name()
+        spec = build_spec(self._binding(), "candidate")
+        document = canonical_bytes(api_document(spec, name=name))
+        if b"network-interfaces" in document:
+            raise RuntimeError("network_interface_in_api_document")
+        body = payload.encode() if isinstance(payload, str) else payload
         try:
             deadline = time.monotonic() + CAPS["seconds"]
-            result = capture(
-                [
-                    *self.docker,
-                    "run",
-                    *(["-d"] if collect_result else []),
-                    *flags,
-                    self.args.image,
-                    payload,
-                ],
-                seconds=20,
-            )
+            result = capture(argv(spec, name=name), stdin=body, seconds=20)
+            if result.returncode == 0 and result.reason == "completed":
+                put = capture(api_argv(name), stdin=document, seconds=20)
+                if put.returncode != 0 or put.reason != "completed":
+                    return ProcessResult(put.returncode, put.output, put.reason)
             if (
                 collect_result
                 and result.returncode == 0
                 and result.reason == "completed"
             ):
-                # Export tmpfs while the container is alive; stopped containers no longer
-                # expose their tmpfs contents. This fixed probe leaves a readiness marker.
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return ProcessResult(1, b"", "result_probe_timeout")
-                ready = capture(
-                    [
-                        *self.docker,
-                        "exec",
-                        name,
-                        "python3",
-                        "-I",
-                        "-c",
-                        "from pathlib import Path; import time\nwhile not Path('/scratch/ready').exists(): time.sleep(0.01)",
-                    ],
-                    seconds=remaining,
-                )
+                ready = capture(ready_argv(name), seconds=remaining)
                 if ready.returncode != 0 or ready.reason != "completed":
                     return ProcessResult(1, b"", "result_probe_not_ready")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return ProcessResult(1, b"", "result_probe_timeout")
                 exported = capture(
-                    [
-                        *self.docker,
-                        "exec",
-                        name,
-                        "python3",
-                        "-I",
-                        "-c",
-                        RESULT_EXPORT_SCRIPT,
-                    ],
+                    copy_argv(name),
                     seconds=remaining,
                     limit=CAPS["result"] + 1,
                 )
@@ -196,17 +163,19 @@ class Runner:
                         self.result_rejected = True
             return result
         finally:
-            removed = capture([*self.docker, "rm", "-f", name], seconds=10)
-            listing = capture(
-                [*self.docker, "ps", "-aq", "--filter", "name=^/" + name + "$"],
-                seconds=10,
-            )
-            self.cleanup_ok &= (
-                removed.returncode == 0
-                and listing.reason == "completed"
-                and listing.returncode == 0
-                and not listing.output.strip()
-            )
+            removed = capture(remove_argv(name), seconds=10)
+            self.cleanup_ok &= removed.returncode == 0 and removed.reason == "completed"
+
+    def _binding(self) -> Binding:
+        if self.binding is not None:
+            return self.binding
+        image = getattr(self.args, "image", "") or ("sha256:" + "ab" * 32)
+        return Binding(
+            host_digest="11" * 32,
+            image_digest=image,
+            policy_digest="22" * 32,
+            boundary_digest="33" * 32,
+        )
 
     def preflight(self):
         if os.geteuid() != 0:
@@ -215,15 +184,20 @@ class Runner:
             pwd.getpwnam(name)
             for name in ("edi-runner", "edi-generator", "edi-evaluator")
         ]
-        if len({a.pw_uid for a in accounts}) != 3:
+        if len({account.pw_uid for account in accounts}) != 3:
             raise RuntimeError("accounts_not_separate")
+        runner, generator, evaluator = accounts
         for account in accounts:
-            groups = os.getgrouplist(account.pw_name, account.pw_gid)
-            if account.pw_uid == 0 or any(
-                grp.getgrgid(g).gr_name in ("sudo", "docker", "wheel") for g in groups
-            ):
+            groups = {
+                grp.getgrgid(gid).gr_name
+                for gid in os.getgrouplist(account.pw_name, account.pw_gid)
+            }
+            if account.pw_uid == 0 or groups & _PRIVILEGED:
                 raise RuntimeError("privileged_account")
-        runner, _generator, evaluator = accounts
+            if account.pw_name != "edi-runner" and "kvm" in groups:
+                raise RuntimeError("generator_kvm_forbidden")
+            if account.pw_name == "edi-runner" and "kvm" not in groups:
+                raise RuntimeError("runner_kvm_missing")
         for path in (VAULT.parent, VAULT):
             info = path.lstat()
             if (
@@ -243,86 +217,61 @@ class Runner:
                 or info.st_mode & 0o777 != 0o600
             ):
                 raise RuntimeError("canary_permissions")
-        if (
-            not self.args.image
-            or not self.args.seccomp
-            or not self.args.control_address
-        ):
-            raise RuntimeError("pinned_image_seccomp_or_control_address_missing")
-        if not self.args.image.startswith("sha256:") or len(self.args.image) != 71:
-            raise RuntimeError("image_must_be_local_immutable_sha256_id")
-        profile = Path(self.args.seccomp)
-        if (
-            profile.is_symlink()
-            or profile.stat().st_uid != 0
-            or profile.stat().st_mode & 0o022
-        ):
-            raise RuntimeError("seccomp_profile_not_host_owned")
-        lsm_path = Path("/etc/apparmor.d") / self.args.apparmor
-        lsm_bytes = lsm_path.read_bytes()
-        seccomp_bytes = profile.read_bytes()
-        self.docker = [
-            "runuser",
-            "-u",
-            runner.pw_name,
-            "--",
-            "env",
-            "HOME=" + runner.pw_dir,
-            "docker",
-            "--host",
-            f"unix:///run/user/{runner.pw_uid}/docker.sock",
-        ]
-        info = json.loads(command([*self.docker, "info", "--format", "{{json .}}"]))
-        if not any("rootless" in option for option in info["SecurityOptions"]):
-            raise RuntimeError("daemon_not_rootless")
-        if info["CgroupVersion"] != "2" or info["CgroupDriver"] != "systemd":
-            raise RuntimeError("cgroup_delegation_missing")
-        image = json.loads(
-            command([*self.docker, "image", "inspect", self.args.image])
-        )[0]
-        if image["Id"] != self.args.image or image["Config"]["Entrypoint"] != [
-            "python3",
-            "-I",
-            "-c",
-        ]:
-            raise RuntimeError("image_contract_mismatch")
+        image = getattr(self.args, "image", None)
+        if not image or not getattr(self.args, "control_address", None):
+            raise RuntimeError("pinned_image_or_control_address_missing")
+        if not str(image).startswith("sha256:") or len(str(image)) != 71:
+            raise RuntimeError("image_must_be_manifest_sha256")
+        self.pinned_release = str(getattr(self.args, "osrelease", "") or "")
+        if self.pinned_release == "":
+            raise RuntimeError("guest_kernel_not_pinned")
+        kvm = Path("/dev/kvm")
+        if kvm.is_symlink() or not kvm.exists() or not stat.S_ISCHR(kvm.stat().st_mode):
+            raise RuntimeError("kvm_absent")
+        try:
+            hypervisor_ready()
+        except DomainError as exc:
+            raise RuntimeError(str(exc)) from exc
         host = {
-            "kernel": platform.release(),
-            "machine": platform.machine(),
             "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-            "runtime": info["ServerVersion"],
-            "security": info["SecurityOptions"],
+            "kernel": platform.release(),
+            "kvm": True,
+            "machine": platform.machine(),
+            "runner": "firecracker",
         }
         policy = {
             "caps": CAPS,
-            "seccomp": hashlib.sha256(seccomp_bytes).hexdigest(),
-            "apparmor": hashlib.sha256(lsm_bytes).hexdigest(),
-            "supervisor": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "capture": hashlib.sha256(
                 Path(
                     __import__("edi.security.bounded", fromlist=["x"]).__file__
                 ).read_bytes()
             ).hexdigest(),
+            "runner": "firecracker",
+            "seccomp": "jailer",
+            "supervisor": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         }
         boundary = {
-            "accounts": [(a.pw_name, a.pw_uid, a.pw_gid) for a in accounts],
-            "vault": str(VAULT),
+            "accounts": [
+                (account.pw_name, account.pw_uid, account.pw_gid)
+                for account in accounts
+            ],
             "directories": "0700",
             "files": "0600",
             "official": False,
+            "vault": str(VAULT),
         }
         self.binding = Binding(
             host_digest=digest(host),
-            image_digest=self.args.image,
+            image_digest=str(image),
             policy_digest=digest(policy),
             boundary_digest=digest(boundary),
         )
-        self.record("rootless", True, "verified", host)
-        return accounts
+        self.record("jailer", True, "verified", host)
+        return runner, generator, evaluator
 
     def run(self):
         try:
-            runner, generator, evaluator = self.preflight()
+            _runner, generator, evaluator = self.preflight()
             self.input_payload = (
                 command(
                     [
@@ -345,41 +294,40 @@ class Runner:
             if result.reason != "completed" or result.returncode != 0:
                 raise RuntimeError("identity_probe_failed")
             facts = json.loads(result.output)
-            mappings = [
-                tuple(map(int, line.split())) for line in facts["uid_map"].splitlines()
-            ]
             self.record(
                 "identity",
-                facts["uid"] == 65532 and all(host != 0 for _, host, _ in mappings),
-                "uid_mapping",
-                {"uid": facts["uid"], "map": mappings},
+                facts.get("uid") == 65532 and facts.get("hypervisor") is True,
+                "guest_uid",
+                {"uid": facts.get("uid")},
             )
             self.record(
                 "confinement",
-                facts["cap"] == "0000000000000000"
-                and facts["nnp"] == "1"
-                and facts["seccomp"] == "2"
-                and facts["lsm"] == self.args.apparmor + " (enforce)",
-                "kernel_controls",
+                confinement_holds(
+                    facts,
+                    host_release=platform.release(),
+                    pinned_release=self.pinned_release,
+                ),
+                "guest_kernel",
+                {"osrelease": facts.get("osrelease")},
             )
             self.record(
                 "mounts",
-                not host_mount_exposed(facts["mounts"]),
+                isinstance(facts.get("mounts"), str)
+                and not host_mount_exposed(str(facts["mounts"])),
                 "mount_inventory",
             )
-            cpu = list(map(int, facts["cpu"].split()))
+            memory = facts.get("memory_mib")
             self.record(
                 "resources",
-                facts["memory"] == str(CAPS["memory"])
-                and facts["swap"] == "0"
-                and facts["pids"] == "64"
-                and cpu[0] == 2 * cpu[1]
-                and facts["input"] == CAPS["input"]
-                and facts["scratch"] == CAPS["scratch"],
-                "cgroup_and_tmpfs",
+                isinstance(memory, int)
+                and 256 < memory <= CAPS["memory"] // (1024 * 1024)
+                and facts.get("pids") == 64
+                and facts.get("vcpu") == 2,
+                "guest_caps",
                 {
-                    k: facts[k]
-                    for k in ("memory", "swap", "pids", "cpu", "input", "scratch")
+                    "memory_mib": memory,
+                    "pids": facts.get("pids"),
+                    "vcpu": facts.get("vcpu"),
                 },
             )
             payloads = {
@@ -390,15 +338,11 @@ class Runner:
                 "watchdog": "import time; time.sleep(60)",
                 "stdout": "import os\nwhile True: os.write(1,b'x'*65536); os.write(2,b'y'*65536)",
                 "candidate_isolation": DENY,
-                "single_input": "import os,json\nfrom pathlib import Path\nassert json.loads(os.environ['EDI_INPUT']) == {'value':1}\nassert list(Path('/input').iterdir()) == []\nassert not Path('/var/lib/edi-evaluator').exists()\nprint('OK')",
+                "single_input": "from pathlib import Path\nassert not Path('/var/lib/edi-evaluator').exists()\nassert not Path('/dev/kvm').exists()\nprint('OK')",
                 "result": "import json\nfrom pathlib import Path\np=Path('/scratch/result.json'); p.write_text(json.dumps({'schema_version':1,'data':'x'*(10*1024*1024)})); Path('/scratch/ready').touch(); import time; time.sleep(60)",
             }
             for name, payload in payloads.items():
-                outcome = self.job(
-                    payload,
-                    single=name == "single_input",
-                    collect_result=name == "result",
-                )
+                outcome = self.job(payload, collect_result=name == "result")
                 passed = outcome.returncode == 0 and outcome.reason == "completed"
                 if name == "memory":
                     passed = outcome.returncode == 137 and outcome.reason == "completed"
@@ -418,7 +362,6 @@ class Runner:
                     {"exit": outcome.returncode, "captured_bytes": len(outcome.output)},
                 )
             self.network()
-            # Positive evaluator access; no payload is included in reports.
             command(
                 [
                     "runuser",
@@ -432,7 +375,7 @@ class Runner:
             )
             deny = (
                 DENY
-                + f"\nimport socket\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect('/run/user/{runner.pw_uid}/docker.sock')\nexcept PermissionError: pass\nelse: raise SystemExit(4)\n"
+                + "\nimport os\ntry:\n os.open('/dev/kvm', os.O_RDWR)\nexcept OSError:\n pass\nelse:\n raise SystemExit(4)\n"
             )
             result = capture(
                 ["runuser", "-u", generator.pw_name, "--", "python3", "-c", deny]
@@ -445,11 +388,11 @@ class Runner:
             self.record(
                 "diagnostics", True, "only_host_categories_and_metadata_exported"
             )
-            self.record("cleanup", self.cleanup_ok, "containers_removed")
+            self.record("cleanup", self.cleanup_ok, "jails_removed")
         except (OSError, KeyError, ValueError, RuntimeError) as exc:
             # Stable categories only; exception strings can contain hidden data.
             self.record(
-                "rootless" if not self.checks else "cleanup",
+                "jailer" if not self.checks else "cleanup",
                 reason=str(exc)
                 if isinstance(exc, RuntimeError)
                 else type(exc).__name__,
@@ -476,8 +419,7 @@ class Runner:
         return 0 if report.qualified else 1
 
     def network(self):
-        # Controlled TCP and DNS responders. Positive controls run from the host
-        # and the same image on bridge; the negative probe uses network=none.
+        # Host responders prove the probe can succeed. The guest has no NIC.
         with (
             socket.socket() as tcp,
             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns,
@@ -505,7 +447,7 @@ class Runner:
                     except TimeoutError:
                         pass
 
-            workers = [threading.Thread(target=f) for f in (serve_tcp, serve_dns)]
+            workers = [threading.Thread(target=fn) for fn in (serve_tcp, serve_dns)]
             for worker in workers:
                 worker.start()
             try:
@@ -522,14 +464,17 @@ try:
 except OSError: pass
 print(ok)
 """
-                positive = self.job(payload, network="bridge")
-                negative = self.job(payload)
+                host = capture(
+                    ["python3", "-c", payload],
+                    seconds=CAPS["seconds"],
+                )
+                guest = self.job(payload)
                 self.record(
                     "network",
-                    positive.returncode == 0
-                    and positive.output.strip() == b"2"
-                    and negative.returncode == 0
-                    and negative.output.strip() == b"0",
+                    host.returncode == 0
+                    and host.output.strip() == b"2"
+                    and guest.returncode == 0
+                    and guest.output.strip() == b"0",
                     "controlled_tcp_dns",
                 )
             finally:
@@ -542,10 +487,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
     parser.add_argument("--image")
-    parser.add_argument("--seccomp")
-    parser.add_argument("--apparmor", default="edi-phase0")
+    parser.add_argument("--osrelease", default="")
     parser.add_argument(
-        "--control-address", help="Host interface IPv4 reachable from rootless bridge"
+        "--control-address",
+        help="Host interface IPv4 for the supervisor's positive probe",
     )
     args = parser.parse_args()
     raise SystemExit(Runner(args).run())

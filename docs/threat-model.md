@@ -2,9 +2,9 @@
 
 This note describes the v0.1 operator boundary. It does not add a policy. Normative scope stays in [gate-0.md](gate-0.md), [spec.md](spec.md), and [eval-plan.md](eval-plan.md). This checkout does not claim absolute security.
 
-## Container limits
+## Sandbox limits
 
-[ADR-0003](adr/0003-sandbox-and-network-isolation.md) requires a hardened container for generated and promoted skills, and a VM or microVM when those controls cannot be shown. A container is not a VM. The host report in [release-security.json](../spikes/p0-qualification/traces/release-security.json) records confinement `FAIL` and `release_allowed` false. `edi doctor` prints `sandbox: unverified` and `container_security: not assumed`. It does not read the evaluator vault and it does not treat Docker as qualified.
+The skill runner is Firecracker. [ADR-0003](adr/0003-sandbox-and-network-isolation.md) keeps that profile proposed until a live host qualification passes. The historical host report in [release-security.json](../spikes/p0-qualification/traces/release-security.json) records confinement `FAIL` and `release_allowed` false. That file is the container-era receipt and is not a Firecracker pass. `edi doctor` prints `sandbox: unverified` and `container_security: not assumed`. It does not read the evaluator vault and it does not treat Firecracker as qualified.
 
 ## What can leave the machine
 

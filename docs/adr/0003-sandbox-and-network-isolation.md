@@ -79,3 +79,22 @@ is claimed: administrative authentication is still required on the target host.
 Canary evidence does not certify the official corpus or complete Evaluation Readiness.
 Rootless containers still share the host kernel; missing controls or a higher threat
 require a separately qualified VM/microVM profile, never a rootful fallback.
+
+## Firecracker profile (proposed)
+
+The container profile cannot show mandatory confinement on this host:
+`kernel.apparmor_restrict_unprivileged_userns=1` prevents rootless Docker from
+attaching `edi-phase0`, so the job stays `runc (unconfined)`. Rootless itself
+passed. Rootful Docker is not the fallback.
+
+The implementation profile is now Firecracker, started by its jailer. This
+status stays **proposed** until a live host report prints `QUALIFIED`. A missing
+`/dev/kvm`, a missing binary, or a digest mismatch fails closed. The numerical
+caps in `edi-skill-eval/v1` are unchanged: 2 vCPU, 512 MiB, 64 pids, 20 seconds,
+and no guest network. The pinned `image_digest` is the canonical digest of the
+guest manifest (kernel, rootfs, and init), not a container image id. The host
+writes a fixed API document with no `network-interfaces` entry and reads the
+result from vsock. It does not mount a disk the guest has written. AppArmor
+`edi-phase0` is not the confinement control. Confinement is a guest kernel that
+matches the manifest, differs from the host kernel, and has no `/dev/kvm`.
+Candidate and promoted skills use this same profile.
