@@ -1,0 +1,5 @@
+State is under EDI_STATE_DIR or ~/.local/share/edi.
+Config is a separate directory.
+The provider secret is not copied into a backup.
+EDI has no persistent daemon.
+Restore can bring back an approved skill when requested.

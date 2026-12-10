@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 CONTROLS = (
-    "rootless",
+    "jailer",
     "identity",
     "confinement",
     "mounts",
@@ -57,7 +57,7 @@ class Check(BaseModel):
 
 class Qualification(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2] = 2
     purpose: Literal["phase0-canary"] = "phase0-canary"
     created_at: datetime
     binding: Binding | None
@@ -80,6 +80,8 @@ def verify_report(
     Hashes provide integrity, not authentication. Never load candidate-authored reports.
     Canary qualification does not certify an official corpus or the SEC-01..10 suite.
     """
+    if report.schema_version != 2:
+        return False
     return (
         report.qualified
         and report.binding == expected

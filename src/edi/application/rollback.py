@@ -19,6 +19,7 @@ from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError, DomainErrorCode
 from edi.domain.models import AuditEvent, SkillManifest
 from edi.domain.transitions import SkillVersionState, transition_skill_version
+from edi.evaluation.provenance import host_cycle_receipt
 from edi.persistence.sqlite.repositories import PromotionRepository, StoredAttempt
 from edi.persistence.sqlite.store import (
     PersistenceError,
@@ -41,6 +42,20 @@ class RollbackReport:
     digest: str
     checks: tuple[tuple[str, str], ...]
     warning: str = USER_FILE_WARNING
+
+
+def cycle_receipt(state: TrustedState, root: Path) -> dict[str, object]:
+    """Build the public cycle receipt from rollback audit rows.
+
+    A digest is shown only when ``rollback.operator`` recorded it. This does
+    not score a holdout.
+    """
+    rows = tuple(
+        event.evidence
+        for event in state.audit.list_for_instance(state.connection, state.identity.id)
+        if event.action == "rollback.operator"
+    )
+    return host_cycle_receipt(root, rows)
 
 
 def rollback_targets(state: TrustedState, skill_id: str) -> tuple[str, ...]:

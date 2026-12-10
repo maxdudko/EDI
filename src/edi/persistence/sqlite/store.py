@@ -41,6 +41,11 @@ class Reconciliation:
     orphans: tuple[str, ...]
 
 
+def sqlite_library_version() -> str:
+    """Return the linked SQLite version. This does not open a database."""
+    return sqlite3.sqlite_version
+
+
 def open_connection(path: Path) -> sqlite3.Connection:
     """Open one host connection with foreign keys and a busy timeout."""
     connection = sqlite3.connect(path, isolation_level=None)

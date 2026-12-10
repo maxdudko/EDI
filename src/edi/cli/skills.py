@@ -40,6 +40,10 @@ from edi.domain.errors import DomainError
 from edi.persistence.sqlite.store import PersistenceError
 from edi.skills.execute import SkillRunReceipt
 
+_PROMOTION_APPROVE = "promotion approval installs only the named digest"
+_ROLLBACK = "rollback changes the skill pointer and does not restore user files"
+_ROLLBACK_CHECK = "rollback check does not change the pointer or user files"
+
 
 def register_skill(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
@@ -273,7 +277,10 @@ def _dispatch(args: argparse.Namespace, opened: TrustedState, state: Path) -> in
             now=_now(),
         )
         detail = skill_detail(opened, store, str(args.skill))
-        _emit(state, _detail_text(detail), args.json, _detail_payload(detail))
+        payload = _detail_payload(detail)
+        payload["consequence"] = _PROMOTION_APPROVE
+        text = _detail_text(detail) + f"consequence: {_PROMOTION_APPROVE}\n"
+        _emit(state, text, args.json, payload)
         return 0
     if command == "rollback":
         if args.check:
@@ -293,8 +300,11 @@ def _dispatch(args: argparse.Namespace, opened: TrustedState, state: Path) -> in
                 image_digest=str(args.image),
                 now=_now(),
             )
-        text = bound_text(_rollback_text(result))
-        _emit(state, text, args.json, _rollback_payload(result))
+        consequence = _ROLLBACK_CHECK if args.check else _ROLLBACK
+        text = bound_text(_rollback_text(result) + f"consequence: {consequence}\n")
+        payload = _rollback_payload(result)
+        payload["consequence"] = consequence
+        _emit(state, text, args.json, payload)
         return 0 if result.eligible else 1
     if command == "evidence":
         lines = skill_evidence(opened, str(args.skill_id))

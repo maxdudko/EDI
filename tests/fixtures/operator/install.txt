@@ -1,0 +1,7 @@
+uv sync
+edi init
+edi doctor
+
+EDI has no persistent daemon.
+EDI does not assume container security.
+Sandbox qualification stays unverified until a host report allows release.

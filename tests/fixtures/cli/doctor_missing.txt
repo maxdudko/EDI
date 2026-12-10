@@ -1,5 +1,11 @@
+python: {python}
+sqlite: {sqlite}
 instance: missing
 config: missing
+provider: missing
+model: missing
 secret: absent
+sandbox: unverified
+container_security: not assumed
 grants: unavailable
 setup: run edi init

@@ -1,0 +1,7 @@
+status: cancelled
+consequence: cancel stops later use and does not delete recorded history
+state: revoked
+consequence: revoke stops later use of this grant and does not delete recorded history
+experiment approval allows generation and does not install a skill
+promotion approval installs only the named digest
+rollback changes the skill pointer and does not restore user files

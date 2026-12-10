@@ -1,4 +1,4 @@
-"""Injected sandbox process. These helpers do not start Docker."""
+"""Injected sandbox process. These helpers do not start Firecracker."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from edi.security.bounded import ProcessResult
-from edi.security.job import LAUNCH_SCRIPT, RESULT_EXPORT_SCRIPT
+from edi.security.job import GUEST_INIT
 
 Runner = Callable[[Sequence[str], bytes], ProcessResult]
 _COUNTERS = b"memory:2048\npids:2\n"
@@ -23,26 +23,26 @@ def scripted(
     on_run: Callable[[], object] | None = None,
     seen: list[list[str]] | None = None,
 ) -> Runner:
-    """Answer run, cgroup, copy, and remove without a container."""
+    """Answer start, API, vsock, cgroup, and stop without a microVM."""
 
     def runner(command: Sequence[str], stdin: bytes = b"") -> ProcessResult:
         del stdin
         if seen is not None:
             seen.append(list(command))
         kind = _kind(command)
-        if kind == "rm":
+        if kind == "stop":
             return ProcessResult(0, b"", "completed")
-        if kind == "run" and on_run is not None:
+        if kind == "start" and on_run is not None:
             on_run()
-        if fail is not None and kind == "run":
+        if fail is not None and kind == "start":
             return ProcessResult(0, b"", fail)
-        if _exports_result(command):
+        if kind == "export":
             if result is None:
                 return ProcessResult(0, b"", "completed")
             return ProcessResult(0, result, "completed")
-        if kind == "exec":
+        if kind in {"wait", "api"}:
             return ProcessResult(0, b"", "completed")
-        if kind == "inspect":
+        if kind == "cgroup":
             return ProcessResult(0, cgroup, "completed")
         return ProcessResult(0, b"cid\n", "completed")
 
@@ -50,50 +50,52 @@ def scripted(
 
 
 def script_runner(root: Path) -> Runner:
-    """Run the launch script for each job and return its result archive."""
+    """Run the guest init for each job and return its result bytes."""
     held: dict[str, bytes] = {}
 
     def runner(command: Sequence[str], stdin: bytes = b"") -> ProcessResult:
         kind = _kind(command)
-        if kind == "run":
+        if kind == "start":
             slot = root / "launch"
             if slot.exists():
                 shutil.rmtree(slot)
             held["out"] = run_launch(stdin, slot)
             return ProcessResult(0, b"cid\n", "completed")
-        if _exports_result(command):
+        if kind == "export":
             return ProcessResult(0, held.get("out", b""), "completed")
-        if kind == "exec":
+        if kind in {"wait", "api", "stop"}:
             return ProcessResult(0, b"", "completed")
-        if kind == "inspect":
+        if kind == "cgroup":
             return ProcessResult(0, _COUNTERS, "completed")
-        if kind == "rm":
-            return ProcessResult(0, b"", "completed")
         return ProcessResult(1, b"", "completed")
 
     return runner
 
 
-def _exports_result(command: Sequence[str]) -> bool:
-    return RESULT_EXPORT_SCRIPT in command
-
-
 def _kind(command: Sequence[str]) -> str:
-    """Return the docker verb. ``--host`` may sit between the binary and the verb."""
-    for item in command[1:]:
-        if item in {"run", "exec", "inspect", "cp", "rm", "stats"}:
-            return item
-        if item.startswith("-"):
-            continue
-        if item.startswith(("unix://", "tcp://")):
-            continue
-    return command[1] if len(command) > 1 else ""
+    """Return the supervisor verb. The guest source is not part of the command."""
+    if len(command) < 2:
+        return ""
+    tool, verb = command[0], command[1]
+    if tool == "jailer" and verb == "start":
+        return "start"
+    if tool == "jailer" and verb == "stop":
+        return "stop"
+    if tool == "edi-vsock" and verb == "wait":
+        return "wait"
+    if tool == "edi-vsock" and verb == "read":
+        return "export"
+    if tool == "edi-cgroup" and verb == "read":
+        return "cgroup"
+    if tool == "edi-api" and verb == "put":
+        return "api"
+    return ""
 
 
 def run_launch(stdin: bytes, scratch: Path) -> bytes:
-    """Run the fixed launch script against a host scratch directory."""
+    """Run the fixed guest init against a host scratch directory."""
     scratch.mkdir(parents=True, exist_ok=True)
-    script = LAUNCH_SCRIPT.replace("'/scratch/", f"'{scratch.as_posix()}/").replace(
+    script = GUEST_INIT.replace("'/scratch/", f"'{scratch.as_posix()}/").replace(
         "time.sleep(30)", "pass"
     )
     completed = subprocess.run(

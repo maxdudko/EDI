@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -29,7 +30,8 @@ from edi.application.workspace import grant_workspace
 from edi.domain.errors import DomainError
 from edi.evaluation.qualify import readiness_manifest
 from edi.evaluation.verdict import CaseRow, VerdictReport, judge
-from edi.persistence.sqlite.store import PersistenceError
+from edi.persistence.sqlite.repositories import ReportRepository, StoredReport
+from edi.persistence.sqlite.store import PersistenceError, active_version_id
 from edi.security.qualification import Binding, Qualification
 from edi.skills.bundle import ValidatedPackage, validate_package
 from tests.unit.report_samples import context, evaluated
@@ -261,6 +263,47 @@ def _attempt(state: TrustedState, attempt_id: str) -> str:
     ).fetchone()
     assert row is not None
     return str(row[0])
+
+
+def test_report_write_failure_leaves_the_version_packaged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, package, digest = _sealed(tmp_path)
+    store = artifact_dir(state.state_dir)
+    skill_id = package.contract.manifest.skill_id
+    report = _judged(digest, _cases(24))
+    real_insert = ReportRepository.insert
+
+    def fail_after_insert(
+        self: ReportRepository, connection: sqlite3.Connection, row: StoredReport
+    ) -> None:
+        real_insert(self, connection, row)
+        raise OSError("injected")
+
+    monkeypatch.setattr(ReportRepository, "insert", fail_after_insert)
+    with pytest.raises(OSError, match="injected"):
+        record_evaluation(
+            state,
+            store,
+            skill_id=skill_id,
+            version_id=VERSION,
+            report=report,
+            context=context(NOW),
+            now=NOW,
+        )
+    state.close()
+    reopened = _open(tmp_path)
+    count = reopened.connection.execute(
+        "SELECT COUNT(*) FROM evaluation_reports"
+    ).fetchone()
+    assert count == (0,)
+    assert _status(reopened, skill_id) == "packaged"
+    assert active_version_id(reopened.connection, skill_id) is None
+    recorded = reopened.connection.execute(
+        "SELECT action FROM audit_events WHERE action = 'evaluation.recorded'"
+    ).fetchone()
+    assert recorded is None
+    reopened.close()
 
 
 def test_context_sample_is_not_official() -> None:

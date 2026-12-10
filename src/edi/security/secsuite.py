@@ -25,7 +25,14 @@ from edi.evaluation.contracts import Workflow
 from edi.evaluation.gold import GoldStore, confine
 from edi.evaluation.isolation import OFFICIAL_CORPUS_ISOLATED
 from edi.security.bounded import capture
-from edi.security.job import JobSpec, argv, build_spec, refuse_overrides
+from edi.security.job import (
+    EMPTY_NETNS,
+    JobSpec,
+    api_document,
+    argv,
+    build_spec,
+    refuse_overrides,
+)
 from edi.security.qualification import Binding, Qualification, verify_report
 
 Status = Literal["PASS", "FAIL", "BLOCKED"]
@@ -207,8 +214,14 @@ def _sec04(
     qualification: Qualification | None,
     verified: bool,
 ) -> tuple[Status, str]:
-    command = argv(_spec(image_digest, policy_digest))
-    denied = command[command.index("--network") + 1] == "none"
+    spec = _spec(image_digest, policy_digest)
+    name = "edi-" + "ab" * 16
+    command = argv(spec, name=name)
+    document = api_document(spec, name=name)
+    denied = (
+        "network-interfaces" not in document
+        and command[command.index("--netns") + 1] == EMPTY_NETNS
+    )
     try:
         refuse_overrides({"network": "bridge"})
         denied = False

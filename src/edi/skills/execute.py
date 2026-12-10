@@ -28,14 +28,15 @@ from edi.environment.linux_workspace.staging import (
 from edi.evaluation.protocol import JOB_STDOUT_BYTES, JOB_WALL_CLOCK_SECONDS
 from edi.security.bounded import ProcessResult, capture, validate_result_bytes
 from edi.security.job import (
-    RESULT_EXPORT_SCRIPT,
     Role,
+    api_argv,
+    api_document,
     argv,
     build_spec,
     cgroup_argv,
     copy_argv,
-    docker_prefix,
     host_cgroup_usage,
+    hypervisor_ready,
     job_name,
     ready_argv,
     remove_argv,
@@ -100,7 +101,7 @@ def execute(
     measure: Measure | None = None,
     payload: object | None = None,
 ) -> SkillRunReceipt:
-    """Stage one input on stdin, export result.json, and maybe commit."""
+    """Stage one input, read the result from vsock, and maybe commit."""
     if not verify_report(report, binding, traces):
         raise DomainError(
             DomainErrorCode.invalid_permission,
@@ -113,21 +114,25 @@ def execute(
         )
     relatives = tuple(parse_relative_path(relative) for relative in staged)
     stage = _stage_mount(relatives, stage_dir)
-    docker = ("docker",) if runner is not None else docker_prefix()
     spec = build_spec(binding, role)
     name = job_name()
+    document = canonical_bytes(api_document(spec, name=name))
+    if b"network-interfaces" in document:
+        raise DomainError(
+            DomainErrorCode.unknown_privileged_operation,
+            "caller cannot choose sandbox privileges",
+        )
     envelope = _envelope(package, {} if payload is None else payload)
     launch = runner or default_runner
     scratch.mkdir(parents=True, exist_ok=True)
     started = False
     try:
         started = True
-        _check(
-            _invoke(launch, argv(spec, docker=docker, name=name, stage=stage), envelope)
-        )
-        _check(_invoke(launch, ready_argv(name, docker=docker), b""))
-        measured = _measure(launch, docker, name, measure)
-        copied = _invoke(launch, copy_argv(name, docker=docker), b"")
+        _check(_invoke(launch, argv(spec, name=name, stage=stage), envelope))
+        _check(_invoke(launch, api_argv(name), document))
+        _check(_invoke(launch, ready_argv(name), b""))
+        measured = _measure(launch, name, measure)
+        copied = _invoke(launch, copy_argv(name), b"")
         _check(copied)
         try:
             body = validate_result_bytes(copied.output)
@@ -164,14 +169,19 @@ def execute(
         return receipt
     finally:
         if started:
-            _invoke(launch, remove_argv(name, docker=docker), b"")
+            _invoke(launch, remove_argv(name), b"")
         discard_scratch(scratch)
 
 
 def default_runner(command: Sequence[str], stdin: bytes = b"") -> ProcessResult:
-    """Capture the fixed argv. Skill source is not a host import."""
+    """Capture the fixed argv. Skill source is not a host import.
+
+    KVM and the pinned Firecracker binaries are required. A missing pin does
+    not fall back to a container.
+    """
+    hypervisor_ready()
     limit = JOB_STDOUT_BYTES
-    if RESULT_EXPORT_SCRIPT in command:
+    if len(command) > 1 and command[0] == "edi-vsock" and command[1] == "read":
         limit = STRUCTURED_OUTPUT_MAX_BYTES + 1
     return capture(
         command,
@@ -205,12 +215,10 @@ def _stage_mount(relatives: tuple[str, ...], stage_dir: Path | None) -> Path | N
     return stage_dir
 
 
-def _measure(
-    runner: Runner, docker: tuple[str, ...], name: str, measure: Measure | None
-) -> str:
+def _measure(runner: Runner, name: str, measure: Measure | None) -> str:
     if measure is not None:
         return measure(name)
-    inspected = _invoke(runner, cgroup_argv(name, docker=docker), b"")
+    inspected = _invoke(runner, cgroup_argv(name), b"")
     return _counters(inspected)
 
 

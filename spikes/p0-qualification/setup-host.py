@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""Operator-run setup. Requires root; never configures the rootful daemon."""
+"""Operator-run setup. Requires root. Firecracker replaces rootless Docker.
+
+kvm membership is limited to edi-runner. This script does not install a
+container engine and does not mark the host qualified.
+"""
 
 import grp
+import hashlib
+import json
 import os
 import pwd
 import subprocess
@@ -127,49 +133,55 @@ def main():
             os.fchown(fd, evaluator.pw_uid, evaluator.pw_gid)
         finally:
             os.close(fd)
-    source = Path(__file__).resolve().parent
-    run(
-        "install",
-        "-o",
-        "root",
-        "-g",
-        "root",
-        "-m",
-        "0644",
-        str(source / "edi-phase0"),
-        "/etc/apparmor.d/edi-phase0",
-    )
-    run("apparmor_parser", "-r", "/etc/apparmor.d/edi-phase0")
-    run("install", "-d", "-o", "root", "-g", "root", "-m", "0755", "/etc/edi")
-    run(
-        "install",
-        "-o",
-        "root",
-        "-g",
-        "root",
-        "-m",
-        "0644",
-        str(source / "seccomp.json"),
-        "/etc/edi/seccomp.json",
-    )
+    kvm_device = Path("/dev/kvm")
+    if not kvm_device.exists() or kvm_device.is_symlink():
+        raise SystemExit("BLOCKED: /dev/kvm is absent")
+    try:
+        kvm = grp.getgrnam("kvm")
+    except KeyError as exc:
+        raise SystemExit("BLOCKED: kvm group is absent") from exc
     runner = pwd.getpwnam("edi-runner")
-    run("loginctl", "enable-linger", "edi-runner")
-    run("systemctl", "start", f"user@{runner.pw_uid}.service")
-    env = (
-        "env",
-        f"HOME={runner.pw_dir}",
-        f"XDG_RUNTIME_DIR=/run/user/{runner.pw_uid}",
-        f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{runner.pw_uid}/bus",
-    )
-    run(
-        "runuser",
-        "-u",
-        "edi-runner",
-        "--",
-        *env,
-        "dockerd-rootless-setuptool.sh",
-        "install",
-    )
+    generator = pwd.getpwnam("edi-generator")
+    evaluator = pwd.getpwnam("edi-evaluator")
+    for account in (generator, evaluator):
+        groups = {
+            grp.getgrgid(gid).gr_name
+            for gid in os.getgrouplist(account.pw_name, account.pw_gid)
+        }
+        if "kvm" in groups:
+            raise SystemExit("BLOCKED: kvm is limited to edi-runner")
+    runner_groups = {
+        grp.getgrgid(gid).gr_name
+        for gid in os.getgrouplist(runner.pw_name, runner.pw_gid)
+    }
+    if "kvm" not in runner_groups and runner.pw_name not in kvm.gr_mem:
+        run("usermod", "-aG", "kvm", "edi-runner")
+    run("install", "-d", "-o", "root", "-g", "root", "-m", "0755", "/etc/edi")
+    pins = Path("/etc/edi/firecracker.pins")
+    if (
+        pins.is_symlink()
+        or not pins.is_file()
+        or pins.stat().st_uid != 0
+        or pins.stat().st_mode & 0o022
+    ):
+        raise SystemExit(
+            "BLOCKED: pin /usr/bin/firecracker and /usr/bin/jailer in /etc/edi/firecracker.pins"
+        )
+    try:
+        payload = json.loads(pins.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise SystemExit("BLOCKED: pin file is not JSON") from exc
+    if not isinstance(payload, dict) or set(payload) != {"firecracker", "jailer"}:
+        raise SystemExit("BLOCKED: pin file must name firecracker and jailer")
+    for key, binary in (
+        ("firecracker", Path("/usr/bin/firecracker")),
+        ("jailer", Path("/usr/bin/jailer")),
+    ):
+        if binary.is_symlink() or not binary.is_file():
+            raise SystemExit(f"BLOCKED: {binary} is absent")
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        if payload[key] != digest:
+            raise SystemExit(f"BLOCKED: {key} digest mismatch")
     print("SETUP_COMPLETE: qualification is still required")
 
 

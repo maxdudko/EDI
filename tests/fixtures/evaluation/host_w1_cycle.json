@@ -1,0 +1,11 @@
+{
+  "host_holdout": "not_run",
+  "image_digest": "sha256:bb05a10f65460fc563e269ecdcd92784796696c7091ef10a74fbe85636a69abb",
+  "readiness": "NOT_READY",
+  "release_allowed": false,
+  "restored_digest": "",
+  "rollback": "not_shown",
+  "rollback_reason": "No qualified guest restored a prior promoted digest. The host holdout was not run.",
+  "schema_version": 1,
+  "verdict": "not_run"
+}

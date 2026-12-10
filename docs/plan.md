@@ -9,7 +9,7 @@
 
 ## 1. Purpose and Delivery Contract
 
-This plan turns the accepted **Gate 0 (G0-01…G0-08)** decisions in [gate-0.md](gate-0.md), the proposed implementation architecture, and the **`edi-skill-eval/v1` evaluation baseline** into executable, evidence-driven milestones. It describes **implementation work**, not a claim that the underlying AI has already improved or that the design is safe by default. Spec Phase 0, the document gate, is closed. **Plan Phase 0** below is the engineering foundation and has not been started.
+This plan turns the accepted **Gate 0 (G0-01…G0-08)** decisions in [gate-0.md](gate-0.md), the proposed implementation architecture, and the **`edi-skill-eval/v1` evaluation baseline** into executable, evidence-driven milestones. It describes **implementation work**, not a claim that the underlying AI has already improved or that the design is safe by default. Spec Phase 0, the document gate, is closed. Plan Phase 0 code is in the repository. Host sandbox qualification and the official holdout are not closed.
 
 **The MVP claim to demonstrate:** in a bounded, explicitly authorized local Linux workspace, EDI detects a real capability gap, creates a Python skill, evaluates that exact artifact using protected independent tests, requests a **separate** human authorization to activate it, and correctly reuses the promoted skill on a different later task without regenerating equivalent code. For an existing skill, EDI may propose and independently evaluate an optimization or repair, but must preserve the baseline and rollback capability.
 

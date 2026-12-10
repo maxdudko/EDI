@@ -393,7 +393,11 @@ def test_proposal_ignores_status_and_omits_file_text() -> None:
     assert isinstance(properties, dict)
     tool = properties["tool"]
     assert isinstance(tool, dict)
-    assert tool["enum"] == ["structured.summarize", "workspace.list"]
+    assert tool["enum"] == [
+        "structured.convert",
+        "structured.summarize",
+        "workspace.list",
+    ]
     assert KEY not in encoded
     assert "restricted-note-body" not in encoded
     assert "[redacted]" in encoded

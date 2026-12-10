@@ -6,14 +6,18 @@ A missing key does not open a socket.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from edi.application.readiness_receipts import write_provider_smoke
+from edi.domain.errors import DomainError
 from edi.model_gateway.budget import (
     BudgetScope,
     BudgetStop,
@@ -62,44 +66,74 @@ class CallNote:
     usage_status: str
     response_model: str
     model_mismatch: bool
+    content: str = ""
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--vault", type=Path, default=None)
+    args = parser.parse_args(argv)
     key = os.environ.get("OPENAI_API_KEY", "")
+    smoke: CallNote | None = None
     try:
-        text = run(key)
+        text, smoke = run(key)
     except (OSError, ValueError, TypeError, BudgetStop) as exc:
         text = _blocked("probe_error", redact(str(exc), key))
     text = redact(text, key)
     if key and key in text:
         text = _blocked("redaction_failed")
+        smoke = None
     TRACE_PATH.parent.mkdir(parents=True, exist_ok=True)
     TRACE_PATH.write_text(text, encoding="utf-8")
     for line in text.splitlines():
         if line.startswith(("selection=", "reason=")):
             print(line)
+    if args.vault is None:
+        return 0
+    if smoke is None or smoke.outcome != SmokeStatus.structured_ok.value:
+        print("provider smoke is not a pass", file=sys.stderr)
+        return 1
+    try:
+        write_provider_smoke(
+            args.vault,
+            ROOT,
+            body=smoke.content,
+            status_code=smoke.status_code,
+            model_id=smoke.response_model,
+            secret=key,
+        )
+    except DomainError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     return 0
 
 
-def run(key: str) -> str:
+def run(key: str) -> tuple[str, CallNote | None]:
     price = _price()
     fit = fits_frozen_caps(price)
     if key == "":
-        return _header(price, "blocked", "key_absent", fit)
+        return _header(price, "blocked", "key_absent", fit), None
     for _kind, filename, _expected in CASES:
         prompt = (PROMPTS / filename).read_text(encoding="utf-8")
         if key in prompt:
-            return _header(price, "blocked", "prompt_contained_secret", fit)
+            return _header(price, "blocked", "prompt_contained_secret", fit), None
     ledger = Ledger(BudgetScope.task)
     notes: list[CallNote] = []
+    smoke: CallNote | None = None
     for kind, filename, _expected in CASES:
         prompt = (PROMPTS / filename).read_text(encoding="utf-8").strip()
         try:
-            notes.append(_call(kind, prompt, key, ledger, price))
+            note = _call(kind, prompt, key, ledger, price)
         except BudgetStop as exc:
-            return _render(price, notes, "blocked", exc.reason)
+            return _render(price, notes, "blocked", exc.reason), None
+        notes.append(note)
+        if (
+            kind is SmokeKind.structured
+            and note.outcome == SmokeStatus.structured_ok.value
+        ):
+            smoke = note
     selection, reason = _decide(notes, price)
-    return _render(price, notes, selection, reason)
+    return _render(price, notes, selection, reason), smoke
 
 
 def _call(
@@ -245,6 +279,7 @@ def _finish(
         usage_status.value,
         response_model,
         mismatch,
+        content,
     )
 
 

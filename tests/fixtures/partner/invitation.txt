@@ -1,0 +1,5 @@
+EDI is an experiment, not a finished product.
+The first inputs must be disposable or synthetic.
+You must explicitly allow workspace data use before EDI reads a directory.
+You must explicitly allow a provider call before EDI sends a request.
+Without those explicit permissions, the corresponding action does not happen.

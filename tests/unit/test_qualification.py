@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from edi.evaluation.readiness import EvidenceState, ItemEvidence, host_evidence
 from edi.security.bounded import capture, validate_result_archive, validate_result_bytes
-from edi.security.job import RESULT_EXPORT_SCRIPT
+from edi.security.job import EMPTY_NETNS
 from edi.security.qualification import (
     CONTROLS,
     Binding,
@@ -73,7 +73,7 @@ def test_configuration_and_trace_changes_invalidate_evidence() -> None:
             report, binding.model_copy(update={field: value}), traces
         )
     assert not verify_report(report, binding, {})
-    traces["rootless.json"] = b"tampered"
+    traces["jailer.json"] = b"tampered"
     assert not verify_report(report, binding, traces)
 
 
@@ -84,7 +84,7 @@ def test_malformed_report_rejected() -> None:
     with pytest.raises(ValidationError):
         Qualification.model_validate(payload)
     payload = report.model_dump(mode="json")
-    payload["checks"]["rootless"]["status"] = "recorded"
+    payload["checks"]["jailer"]["status"] = "recorded"
     with pytest.raises(ValidationError):
         Qualification.model_validate(payload)
 
@@ -148,10 +148,19 @@ def test_result_gate_rejects_overflow_links_traversal_and_bad_schema() -> None:
         validate_result_archive(archive(valid), limit=len(valid) - 1)
 
 
-def test_supervisor_exports_live_tmpfs_and_removes_container(
+def test_container_schema_does_not_verify() -> None:
+    report, _, _ = evidence()
+    payload = report.model_dump(mode="json")
+    payload["schema_version"] = 1
+    with pytest.raises(ValidationError):
+        Qualification.model_validate(payload)
+    assert report.schema_version == 2
+
+
+def test_supervisor_reads_vsock_and_stops_the_jail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # This test only mocks the Docker transport, never counts as host qualification.
+    # This test only mocks the supervisor transport. It does not qualify the host.
     import runpy
     from pathlib import Path
     from types import SimpleNamespace
@@ -163,18 +172,15 @@ def test_supervisor_exports_live_tmpfs_and_removes_container(
     )
     args = SimpleNamespace(
         output=str(tmp_path / "report"),
-        apparmor="edi-phase0",
-        seccomp="/etc/edi/seccomp.json",
         image="sha256:" + "ab" * 32,
     )
     runner = module["Runner"](args)
-    runner.docker = ["docker"]
     calls: list[list[str]] = []
     payload = json.dumps({"schema_version": 1, "data": "x" * 2048}).encode()
 
     def fake_capture(argv: list[str], **kwargs: object) -> ProcessResult:
         calls.append(argv)
-        if RESULT_EXPORT_SCRIPT in argv:
+        if argv[:2] == ["edi-vsock", "read"]:
             return ProcessResult(0, payload, "completed")
         return ProcessResult(0, b"", "completed")
 
@@ -187,13 +193,20 @@ def test_supervisor_exports_live_tmpfs_and_removes_container(
     runner.job("synthetic", collect_result=True)
     assert runner.result_rejected
     assert runner.cleanup_ok
-    assert [call[1] for call in calls] == ["run", "exec", "exec", "rm", "ps"]
+    assert [call[:2] for call in calls] == [
+        ["jailer", "start"],
+        ["edi-api", "put"],
+        ["edi-vsock", "wait"],
+        ["edi-vsock", "read"],
+        ["jailer", "stop"],
+    ]
     launch = calls[0]
-    assert launch[2] == "-d"
-    assert launch[launch.index("--network") + 1] == "none"
+    assert launch[launch.index("--netns") + 1] == EMPTY_NETNS
     assert "--privileged" not in launch
     assert "--mount" not in launch
     assert "--volume" not in launch
+    assert "docker.sock" not in " ".join(launch)
+    assert "network-interfaces" not in " ".join(launch)
 
 
 def test_missing_admin_report_is_blocked_and_redacted(
@@ -215,5 +228,6 @@ def test_missing_admin_report_is_blocked_and_redacted(
     assert not report.qualified
     assert set(report.checks) == set(CONTROLS)
     assert all(check.status == "BLOCKED" for check in report.checks.values())
-    assert report.checks["rootless"].reason == "administrator_authentication_required"
+    assert report.schema_version == 2
+    assert report.checks["jailer"].reason == "administrator_authentication_required"
     assert all("expected" not in p.read_text() for p in (tmp_path / "report").iterdir())

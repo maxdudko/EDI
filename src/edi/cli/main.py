@@ -7,12 +7,16 @@ or tools, and they do not call a provider.
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import shutil
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+
+from pydantic import ValidationError
 
 from edi.application.config import (
     ConfigError,
@@ -44,7 +48,7 @@ from edi.application.secrets import (
     secret_status,
     stored_secret,
 )
-from edi.application.state import TrustedState, open_state
+from edi.application.state import TrustedState, backup_state, open_state, restore_state
 from edi.application.workspace import (
     grant_workspace,
     list_workspace_grants,
@@ -52,12 +56,17 @@ from edi.application.workspace import (
 )
 from edi.audit.trace import EventView, TaskTrace
 from edi.cli.evolution import evolution_command, register_evolution
+from edi.cli.memory import memory_command, register_memory
 from edi.cli.skills import register_skill, skill_command
 from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError
 from edi.environment.linux_workspace.adapter import WorkspaceDenied
 from edi.model_gateway.budget import PriceSnapshot
-from edi.persistence.sqlite.store import PersistenceError
+from edi.persistence.sqlite.store import PersistenceError, sqlite_library_version
+from edi.security.release import gate_report
+
+_REVOKE = "revoke stops later use of this grant and does not delete recorded history"
+_CANCEL = "cancel stops later use and does not delete recorded history"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -71,9 +80,16 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command")
     _locations(commands.add_parser("init", help="Create the local instance."))
     _locations(commands.add_parser("config", help="Show nonsecret configuration."))
-    _locations(
-        commands.add_parser("doctor", help="Report local setup without a provider.")
+    doctor = commands.add_parser(
+        "doctor", help="Report local setup without a provider."
     )
+    doctor.add_argument(
+        "--qualification",
+        type=Path,
+        default=None,
+        help="Release report to recompute. A missing file stays unverified.",
+    )
+    _locations(doctor)
     identity = commands.add_parser(
         "identity",
         help="Show the local instance id and whether a provider secret is stored.",
@@ -131,8 +147,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit.add_argument("task_id")
     _locations(audit)
+    backup = commands.add_parser(
+        "backup",
+        help="Copy state, config, and artifacts. The provider secret stays behind.",
+    )
+    backup.add_argument("dest", type=Path)
+    _locations(backup)
+    restore = commands.add_parser(
+        "restore",
+        help="Restore a backup into empty state and config directories.",
+    )
+    restore.add_argument("backup", type=Path)
+    _locations(restore)
+    uninstall = commands.add_parser(
+        "uninstall",
+        help="Delete local state and config when requested. EDI has no daemon.",
+    )
+    uninstall.add_argument("--delete-data", action="store_true")
+    _locations(uninstall)
     register_skill(commands)
     register_evolution(commands)
+    register_memory(commands)
     return parser
 
 
@@ -160,10 +195,18 @@ def main(argv: list[str] | None = None) -> int:
         return _task(args)
     if args.command == "audit":
         return _audit(args)
+    if args.command == "backup":
+        return _backup(args)
+    if args.command == "restore":
+        return _restore(args)
+    if args.command == "uninstall":
+        return _uninstall(args)
     if args.command == "skill":
         return skill_command(args)
     if args.command == "evolution":
         return evolution_command(args)
+    if args.command == "memory":
+        return memory_command(args)
     parser.print_help()
     return 0
 
@@ -218,12 +261,19 @@ def _doctor(args: argparse.Namespace) -> int:
     identity_ok = _file_ready(identity_path(state))
     config_ok = _file_ready(config_path(config))
     secret = secret_status(state).value if state.exists() else "absent"
+    provider, model = _provider_model(config)
     view: dict[str, object] = {
         "config": "present" if config_ok else "missing",
+        "container_security": "not assumed",
         "grants": "unavailable",
         "instance": "missing",
+        "model": model,
+        "provider": provider,
+        "python": _python_version(),
+        "sandbox": _sandbox(args.qualification),
         "secret": secret,
         "setup": "run edi init",
+        "sqlite": sqlite_library_version(),
     }
     if identity_ok:
         try:
@@ -231,14 +281,14 @@ def _doctor(args: argparse.Namespace) -> int:
         except (IdentityError, ConfigError, LayoutError, PersistenceError) as exc:
             return _fail(state, str(exc))
         try:
-            count = len(list_workspace_grants(opened, now=_now()))
-            view = {
-                "config": "present" if config_ok else "missing",
-                "grants": count,
-                "instance": opened.identity.id,
-                "secret": secret,
-                "setup": "ready",
-            }
+            active = sum(
+                1
+                for item in list_workspace_grants(opened, now=_now())
+                if item.state == "active"
+            )
+            view["grants"] = "none" if active == 0 else active
+            view["instance"] = opened.identity.id
+            view["setup"] = "ready"
         finally:
             opened.close()
     _emit(state, _doctor_text(view), args.json, view)
@@ -284,8 +334,16 @@ def _cancel(args: argparse.Namespace, state: Path, config: Path) -> int:
         return _fail(state, str(exc))
     finally:
         opened.close()
-    payload = {"status": stored.task.status.value, "task_id": stored.task.id}
-    text = f"task_id: {stored.task.id}\nstatus: {stored.task.status.value}\n"
+    payload = {
+        "consequence": _CANCEL,
+        "status": stored.task.status.value,
+        "task_id": stored.task.id,
+    }
+    text = (
+        f"task_id: {stored.task.id}\n"
+        f"status: {stored.task.status.value}\n"
+        f"consequence: {_CANCEL}\n"
+    )
     _emit(state, text, args.json, payload)
     return 0
 
@@ -377,8 +435,17 @@ def _workspace_command(
             return 0
         if args.workspace_command == "revoke":
             grant = revoke_workspace_grant(opened, str(args.grant_id), now=moment)
-            payload = {"grant_id": grant.id, "state": "revoked"}
-            _emit(state, f"grant_id: {grant.id}\nstate: revoked\n", args.json, payload)
+            payload = {
+                "consequence": _REVOKE,
+                "grant_id": grant.id,
+                "state": "revoked",
+            }
+            _emit(
+                state,
+                f"grant_id: {grant.id}\nstate: revoked\nconsequence: {_REVOKE}\n",
+                args.json,
+                payload,
+            )
             return 0
     except (WorkspaceDenied, PersistenceError, DomainError) as exc:
         return _fail(state, str(exc))
@@ -628,14 +695,110 @@ def _usage_line(payload: dict[str, object]) -> str:
     return f"usage: {payload['usage']} estimated: {payload['estimated_usd']}"
 
 
+def _sandbox(path: Path | None) -> str:
+    """Recompute the release gate. A stored true flag is not authority."""
+    if path is None:
+        return "unverified"
+    try:
+        allowed = gate_report(path)
+    except (
+        OSError,
+        UnicodeError,
+        json.JSONDecodeError,
+        ValidationError,
+        DomainError,
+    ):
+        return "unverified"
+    if allowed:
+        return "verified"
+    return "unverified"
+
+
 def _doctor_text(view: dict[str, object]) -> str:
     return (
+        f"python: {view['python']}\n"
+        f"sqlite: {view['sqlite']}\n"
         f"instance: {view['instance']}\n"
         f"config: {view['config']}\n"
+        f"provider: {view['provider']}\n"
+        f"model: {view['model']}\n"
         f"secret: {view['secret']}\n"
+        f"sandbox: {view['sandbox']}\n"
+        f"container_security: {view['container_security']}\n"
         f"grants: {view['grants']}\n"
         f"setup: {view['setup']}\n"
     )
+
+
+def _python_version() -> str:
+    version = sys.version_info
+    return f"{version.major}.{version.minor}.{version.micro}"
+
+
+def _provider_model(config: Path) -> tuple[str, str]:
+    path = config_path(config)
+    if not _file_ready(path):
+        return "missing", "missing"
+    loaded = load_config(path)
+    provider = loaded.provider if loaded.provider != "" else "missing"
+    model = loaded.model_id if loaded.model_id != "" else "missing"
+    return provider, model
+
+
+def _backup(args: argparse.Namespace) -> int:
+    state, config = _dirs(args)
+    if _missing(state):
+        return 1
+    try:
+        opened = open_state(state, config, migration_dir(), now=_now())
+    except (IdentityError, ConfigError, LayoutError, PersistenceError) as exc:
+        return _fail(state, str(exc))
+    try:
+        backup_state(opened, args.dest, config_dir=config)
+    except PersistenceError as exc:
+        return _fail(state, str(exc))
+    finally:
+        opened.close()
+    payload = {"backup": str(args.dest), "provider_file": "omitted"}
+    text = f"backup: {args.dest}\nprovider_file: omitted\n"
+    _emit(state, text, args.json, payload)
+    return 0
+
+
+def _restore(args: argparse.Namespace) -> int:
+    state, config = _dirs(args)
+    try:
+        connection = restore_state(args.backup, state, config_dir=config)
+    except (PersistenceError, IdentityError, ConfigError, LayoutError) as exc:
+        return _fail(state, str(exc))
+    connection.close()
+    payload = {"provider_file": "absent", "restored": "instance"}
+    text = "restored: instance\nprovider_file: absent\n"
+    _emit(state, text, args.json, payload)
+    return 0
+
+
+def _uninstall(args: argparse.Namespace) -> int:
+    state, config = _dirs(args)
+    if not args.delete_data:
+        return _fail(state, "uninstall requires --delete-data")
+    try:
+        _remove_private_tree(state)
+        _remove_private_tree(config)
+    except LayoutError as exc:
+        return _fail(state, str(exc))
+    payload = {"config": "deleted", "daemon": "none", "state": "deleted"}
+    text = "deleted: state\ndeleted: config\ndaemon: none\n"
+    _emit(state, text, args.json, payload)
+    return 0
+
+
+def _remove_private_tree(path: Path) -> None:
+    if not path.exists() and not path.is_symlink():
+        return
+    if path.is_symlink() or not path.is_dir():
+        raise LayoutError(path, "refusing to delete a non-directory")
+    shutil.rmtree(path)
 
 
 def _dirs(args: argparse.Namespace) -> tuple[Path, Path]:

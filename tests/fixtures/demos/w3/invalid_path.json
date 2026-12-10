@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "document": {},
+  "record_path": "demo/../vault",
+  "fields": ["id", "value"],
+  "key": "id"
+}

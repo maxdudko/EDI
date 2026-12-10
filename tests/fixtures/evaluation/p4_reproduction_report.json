@@ -1,0 +1,23 @@
+{
+  "rows": [
+    {
+      "comparable": true,
+      "difference": 0,
+      "environment": "offline-judge",
+      "first_passed": 24,
+      "first_verdict": "PASS",
+      "name": "offline_judge",
+      "protocol_digest": "323b20b2474189733744125996cdf3b1dfc3e531baf6d93ed9d572c1a06d4340",
+      "second_passed": 24,
+      "second_verdict": "PASS"
+    },
+    {
+      "comparable": false,
+      "environment": "host",
+      "name": "host_holdout",
+      "reason": "release_allowed is false and the in-repository corpus is not an official holdout",
+      "score": "not_run"
+    }
+  ],
+  "schema_version": 1
+}

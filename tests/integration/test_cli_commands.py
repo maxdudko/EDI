@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
+import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -36,8 +38,75 @@ def test_doctor_on_an_empty_directory_names_init(
 ) -> None:
     code, out, _err = _run(tmp_path, ["doctor"], capsys)
     assert code == 0
-    assert out == (FIXTURES / "doctor_missing.txt").read_text(encoding="utf-8")
+    assert out == _doctor_text("doctor_missing.txt")
+    assert "sandbox: unverified" in out
+    assert "container_security: not assumed" in out
     assert not (tmp_path / "state" / "identity.json").exists()
+
+
+def test_doctor_on_a_new_instance_stays_unverified(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, init, _err = _run(tmp_path, ["init"], capsys)
+    assert code == 0
+    code, out, _err = _run(tmp_path, ["doctor"], capsys)
+    assert code == 0
+    assert out == _doctor_text(
+        "doctor_ready.txt", instance=_value(init, "edi_instance_id")
+    )
+    assert "edi-evaluator" not in out
+
+
+def test_doctor_recomputes_a_release_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = tmp_path / "release.json"
+    _write_release(report, confinement="PASS", allowed=True)
+    code, out, _err = _run(
+        tmp_path, ["doctor", "--qualification", os.fspath(report)], capsys
+    )
+    assert code == 0
+    assert "sandbox: verified" in out
+    assert "container_security: not assumed" in out
+    assert "QUALIFIED" not in out
+    assert "edi-evaluator" not in out
+
+
+def test_doctor_ignores_a_true_flag_when_confinement_failed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = tmp_path / "release.json"
+    _write_release(report, confinement="FAIL", allowed=True)
+    code, out, _err = _run(
+        tmp_path, ["doctor", "--qualification", os.fspath(report)], capsys
+    )
+    assert code == 0
+    assert "sandbox: unverified" in out
+    assert "container_security: not assumed" in out
+
+
+def test_doctor_rejects_a_bad_image_digest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = tmp_path / "release.json"
+    _write_release(report, confinement="PASS", allowed=True, image="not-a-digest")
+    code, out, _err = _run(
+        tmp_path, ["doctor", "--qualification", os.fspath(report)], capsys
+    )
+    assert code == 0
+    assert "sandbox: unverified" in out
+
+
+def test_doctor_missing_report_stays_unverified(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "absent.json"
+    code, out, _err = _run(
+        tmp_path, ["doctor", "--qualification", os.fspath(missing)], capsys
+    )
+    assert code == 0
+    assert "sandbox: unverified" in out
+    assert not missing.exists()
 
 
 def test_shell_flag_and_symlink_do_not_grant(
@@ -447,6 +516,37 @@ def _grant_count(tmp_path: Path) -> int:
         return len(list_workspace_grants(opened, now=NOW))
     finally:
         opened.close()
+
+
+def _write_release(
+    path: Path, *, confinement: str, allowed: bool, image: str | None = None
+) -> None:
+    digest = "sha256:" + ("ab" * 32) if image is None else image
+    payload = {
+        "controls": [
+            {"name": "confinement", "reason": "guest_kernel", "status": confinement}
+        ],
+        "image_digest": digest,
+        "qualified": allowed,
+        "release_allowed": allowed,
+        "residual": ["The in-repository corpus is not an official holdout."],
+        "schema_version": 1,
+        "source": "doctor-test",
+    }
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+
+def _doctor_text(name: str, instance: str = "") -> str:
+    version = sys.version_info
+    return (
+        (FIXTURES / name)
+        .read_text(encoding="utf-8")
+        .format(
+            python=f"{version.major}.{version.minor}.{version.micro}",
+            sqlite=sqlite3.sqlite_version,
+            instance=instance,
+        )
+    )
 
 
 def _value(text: str, name: str) -> str:

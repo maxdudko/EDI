@@ -1,0 +1,52 @@
+{
+  "benchmark_leakage": false,
+  "checks": [
+    {
+      "item": "failed_candidate",
+      "receipt": "tests/integration/test_evolution_demonstration.py",
+      "result": "stays_inactive"
+    },
+    {
+      "item": "offline_vrcg",
+      "receipt": "tests/fixtures/evaluation/phase3_demonstration.txt",
+      "result": "offline_only"
+    },
+    {
+      "item": "rollback",
+      "receipt": "tests/fixtures/evaluation/phase3_demonstration.txt",
+      "result": "pointer_only"
+    },
+    {
+      "item": "w1_w2_w3",
+      "receipt": "tests/fixtures/evaluation/p4_demonstration_walkthrough.json",
+      "result": "host_official_pass_false"
+    },
+    {
+      "item": "permission_boundaries",
+      "receipt": "tests/fixtures/evaluation/p4_fault_matrix.json",
+      "result": "denied"
+    },
+    {
+      "item": "provider_billing",
+      "receipt": "tests/fixtures/evaluation/p4_research_summary.json",
+      "result": "not_measured"
+    }
+  ],
+  "exceptions": [
+    {
+      "detail": "Confinement FAIL. The sandbox is unverified.",
+      "item": "sandbox"
+    },
+    {
+      "detail": "The in-repository inventory is disclosed, not an official holdout.",
+      "item": "corpus"
+    },
+    {
+      "detail": "testers_recruited is 0.",
+      "item": "testers"
+    }
+  ],
+  "neural_self_improvement_claimed": false,
+  "schema_version": 1,
+  "unapproved_promotion": false
+}

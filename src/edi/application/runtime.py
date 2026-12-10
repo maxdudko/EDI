@@ -613,15 +613,16 @@ def _failed_result(
 
 
 def _model_prompt(request: str, relative: str, context: str = "") -> str:
-    """Name the two tools and the operator file. File bytes stay out.
+    """Name the host tools and the operator file. File bytes stay out.
 
     Context is included only when the caller passes a scope's sourced lines.
     """
     base = (
         f"{request}\n"
-        "tool must be workspace.list or structured.summarize. "
+        "tool must be workspace.list, structured.summarize, or structured.convert. "
+        "Use structured.convert when the request is neither a directory listing nor a count of JSON objects. "
         "workspace.list uses an empty path. "
-        f"structured.summarize uses path {relative}."
+        f"structured.summarize and structured.convert use path {relative}."
     )
     if context == "":
         return base

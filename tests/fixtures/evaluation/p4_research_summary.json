@@ -1,0 +1,26 @@
+{
+  "claim": "Offline skill-evaluation rules were checked, and no host official holdout was reproduced.",
+  "critical_minimum": 6,
+  "family": "structured-data",
+  "holdout_case_count": 24,
+  "latency_reduction_percent_gate": 20,
+  "latency_track_measured": false,
+  "measured_evolution_spend_usd": null,
+  "model_id": "gpt-5.6-luna",
+  "model_weight_change": false,
+  "not_shown": [
+    "official host PASS",
+    "model-weight improvement",
+    "neural or general intelligence"
+  ],
+  "official_holdout_measured": false,
+  "provider": "openai",
+  "quoted_on": "2026-11-13",
+  "schema_version": 1,
+  "security_categories": 10,
+  "workflows": [
+    "w1",
+    "w2",
+    "w3"
+  ]
+}
