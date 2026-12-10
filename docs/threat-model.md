@@ -20,4 +20,4 @@ Rollback restores the skill pointer only. It does not undo a file already commit
 
 ## Protected benchmarks
 
-`tests/evaluation_protocol` is a disclosed design inventory. It was visible during development and is not an official holdout. Official holdout material stays outside this repository. Candidate generation reads development inputs and does not include expected answers. Do not treat an offline judge `PASS` as a host official PASS. A host official PASS was not measured.
+`tests/evaluation_protocol` is a disclosed design inventory. It was visible during development and is not an official holdout. Official holdout material stays outside this repository. Candidate generation reads development inputs and does not include expected answers. Do not treat an offline judge `PASS` as a host official PASS. One host W1 official PASS was measured on the qualified guest and is recorded in [host_w1_cycle.json](../tests/fixtures/evaluation/host_w1_cycle.json).

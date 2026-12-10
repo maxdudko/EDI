@@ -66,6 +66,43 @@ def build_prompt(workflow: Workflow, prior_reason: str, image_digest: str) -> st
     if workflow is Workflow.w1:
         body["purpose"] = W1_PURPOSE
         body["schemas"] = {"input": W1_INPUT_SCHEMA, "output": W1_OUTPUT_SCHEMA}
+        body["file_contract"] = {
+            "dependencies.lock": {
+                "image_digest": image_digest,
+                "packages": [],
+                "schema_version": 1,
+                "skill_id": "structured-log-parser",
+                "version": "0.1.0",
+            },
+            "manifest.json": {
+                "entrypoint": "skill:run",
+                "input_schema": "schema/input.json",
+                "limits_profile": "standard-offline",
+                "output_schema": "schema/output.json",
+                "purpose": W1_PURPOSE,
+                "requested_capabilities": {
+                    "filesystem": {
+                        "input": "read-only-staged",
+                        "output": "scratch-only",
+                    },
+                    "network": "none",
+                },
+                "runtime": "python",
+                "schema_version": 1,
+                "skill_id": "structured-log-parser",
+                "version": "0.1.0",
+            },
+            "schema/input.json": "the input schema",
+            "schema/output.json": "the output schema",
+            "skill.py": (
+                "define run(payload) and return an object matching the output schema. "
+                "Split an EVT line on the pipe at most four times, so the message may "
+                "contain further pipes. The fields are EVT, epoch milliseconds, "
+                "severity, source, and message. timestamp is YYYY-MM-DDTHH:MM:SS.mmmZ "
+                "with exactly three millisecond digits. An empty message is malformed. "
+                "Any other line is an error with reason malformed_record."
+            ),
+        }
     return canonical_bytes(body).decode("utf-8")
 
 

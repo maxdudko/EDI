@@ -10,13 +10,13 @@ ROOT = Path(__file__).resolve().parents[2]
 SIGNOFF = ROOT / "tests" / "fixtures" / "release" / "signoff.json"
 REVIEW = ROOT / "tests" / "fixtures" / "release" / "review.json"
 NOTES = ROOT / "RELEASE_NOTES.md"
-NEEDLES = ("host official pass", "neural self-improvement")
+NEEDLES = ("neural self-improvement",)
 
 
 def test_blocked_rows_keep_the_tag_closed() -> None:
     signoff = _read(SIGNOFF)
     assert signoff["tag_allowed"] is False
-    assert signoff["readiness"] == "NOT_READY"
+    assert signoff["readiness"] == "READY"
     assert signoff["release_allowed"] is False
     rows = _rows(signoff, "rows")
     blocked = [row for row in rows if row["status"] == "blocked"]

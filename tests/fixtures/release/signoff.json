@@ -1,7 +1,7 @@
 {
   "image_algorithm": "sha256",
-  "image_digest": "bb05a10f65460fc563e269ecdcd92784796696c7091ef10a74fbe85636a69abb",
-  "readiness": "NOT_READY",
+  "image_digest": "2637a8930c21604cf6c13548c29c18957b2474ab0291368cae67b1c7990378da",
+  "readiness": "READY",
   "release_allowed": false,
   "rows": [
     {
@@ -26,11 +26,11 @@
       "status": "evidence"
     },
     {
-      "blocking": true,
+      "blocking": false,
       "id": "AC-04",
-      "note": "Host row is not_run. The pinned image is not qualified.",
-      "receipt": "tests/fixtures/evaluation/p4_reproduction_report.json",
-      "status": "blocked"
+      "note": "One host official W1 holdout returned PASS. The offline reproduction row stays not_run.",
+      "receipt": "tests/fixtures/evaluation/host_w1_cycle.json",
+      "status": "evidence"
     },
     {
       "blocking": false,
@@ -42,8 +42,8 @@
     {
       "blocking": false,
       "id": "AC-06",
-      "note": "Offline reuse path. Not reuse of a host-promoted skill.",
-      "receipt": "tests/fixtures/evaluation/phase3_demonstration.txt",
+      "note": "Host reuse of the promoted digest verified one new capability.",
+      "receipt": "tests/fixtures/evaluation/host_w1_cycle.json",
       "status": "evidence"
     },
     {
@@ -63,15 +63,15 @@
     {
       "blocking": true,
       "id": "AC-09",
-      "note": "W1-W3 demos exist. host_official_pass is false.",
-      "receipt": "tests/fixtures/evaluation/p4_demonstration_walkthrough.json",
+      "note": "Host W1 PASS, a denied run, and W2-W3 manual oracles exist. Rollback of a prior promoted digest was not shown.",
+      "receipt": "tests/fixtures/evaluation/host_w1_cycle.json",
       "status": "blocked"
     },
     {
       "blocking": false,
       "id": "AC-10",
-      "note": "Pins exist. Measured evolution spend is null.",
-      "receipt": "tests/fixtures/evaluation/p4_reproducibility_manifest.json",
+      "note": "The host W1 run spent 0.0023338 USD on one model call.",
+      "receipt": "tests/fixtures/evaluation/host_w1_cycle.json",
       "status": "evidence"
     },
     {
@@ -82,25 +82,25 @@
       "status": "evidence"
     },
     {
-      "blocking": true,
+      "blocking": false,
       "id": "security_qualification",
-      "note": "Confinement FAIL. Release is not allowed.",
-      "receipt": "spikes/p0-qualification/traces/release-security.json",
-      "status": "blocked"
+      "note": "Firecracker qualification printed QUALIFIED. The container receipt stays a historical FAIL.",
+      "receipt": "tests/fixtures/evaluation/firecracker_qualification.txt",
+      "status": "evidence"
     },
     {
-      "blocking": true,
+      "blocking": false,
       "id": "corpus_isolation",
-      "note": "In-repository inventory is disclosed, not an official holdout.",
-      "receipt": "tests/fixtures/evaluation/p4_reproducibility_manifest.json",
-      "status": "blocked"
+      "note": "The official W1 v2 corpus stays outside the repository. Vault readiness is READY.",
+      "receipt": "tests/fixtures/evaluation/host_w1_cycle.json",
+      "status": "evidence"
     },
     {
-      "blocking": true,
+      "blocking": false,
       "id": "host_enforcement",
-      "note": "Host sandbox enforcement was not verified.",
-      "receipt": "tests/fixtures/evaluation/p4_interruption_log.json",
-      "status": "blocked"
+      "note": "The qualified guest enforced the watchdog, network denial, and resource caps.",
+      "receipt": "tests/fixtures/evaluation/firecracker_qualification.txt",
+      "status": "evidence"
     },
     {
       "blocking": false,

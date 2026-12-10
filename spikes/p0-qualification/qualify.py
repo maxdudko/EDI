@@ -406,6 +406,10 @@ class Runner:
                 created_at=datetime.now(UTC), binding=self.binding, checks=self.checks
             )
             (self.output / "report.json").write_text(report.model_dump_json(indent=2))
+            if self.binding is not None:
+                (self.output / "binding.json").write_text(
+                    self.binding.model_dump_json(indent=2)
+                )
             if report.qualified:
                 print("QUALIFIED")
             else:

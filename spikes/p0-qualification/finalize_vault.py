@@ -56,6 +56,8 @@ def main() -> int:
     if not verify_report(report, binding, traces):
         raise SystemExit("qualification is not verified")
     dest = vault / "qualification"
+    if source == dest:
+        raise SystemExit("qualification source must stay outside the vault copy")
     if dest.exists():
         shutil.rmtree(dest)
     shutil.copytree(source, dest)

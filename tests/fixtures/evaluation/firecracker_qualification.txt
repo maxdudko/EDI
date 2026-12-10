@@ -1,0 +1,21 @@
+qualified: yes
+binding: set
+image: sha256:2637a8930c21604cf6c13548c29c18957b2474ab0291368cae67b1c7990378da
+candidate_isolation: PASS completed
+cleanup: PASS jails_removed
+confinement: PASS guest_kernel
+diagnostics: PASS only_host_categories_and_metadata_exported
+disk: PASS completed
+generator_isolation: PASS os_access_denied
+identity: PASS guest_uid
+jailer: PASS verified
+memory: PASS completed
+mounts: PASS mount_inventory
+network: PASS controlled_tcp_dns
+pids: PASS completed
+readonly: PASS completed
+resources: PASS guest_caps
+result: PASS completed
+single_input: PASS completed
+stdout: PASS output_limit
+watchdog: PASS timeout

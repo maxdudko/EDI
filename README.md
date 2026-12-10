@@ -1,8 +1,8 @@
 # EDI v0.1
 
-EDI v0.1 is a local research prototype of verified reusable Python skills for one structured-data family. It is not an AI OS and not a model-weight result. Offline skill-evaluation rules were checked, and a host official PASS was not measured.
+EDI v0.1 is a local research prototype of verified reusable Python skills for one structured-data family. It is not an AI OS and not a model-weight result. One host W1 official PASS was measured on the qualified Firecracker guest. The v0.1 tag was not created.
 
-Gate 0 is confirmed in [`docs/gate-0.md`](docs/gate-0.md). ADR-0001…0008 accept that intent; their implementation profiles stay proposed. Sandbox host qualification and Evaluation Readiness remain `NOT_READY`. The pinned provider is `gpt-5.6-luna` ([spikes/p0-07/REPORT.md](spikes/p0-07/REPORT.md)). Operator limits are in [`docs/threat-model.md`](docs/threat-model.md). Receipts are indexed in [`docs/evidence-index.md`](docs/evidence-index.md).
+Gate 0 is confirmed in [`docs/gate-0.md`](docs/gate-0.md). ADR-0001…0008 accept that intent; their implementation profiles stay proposed. The Firecracker guest used for that PASS is qualified, and its vault readiness is `READY`. `edi doctor` still prints `sandbox: unverified` because it does not read the vault. The pinned provider is `gpt-5.6-luna` ([spikes/p0-07/REPORT.md](spikes/p0-07/REPORT.md)). Operator limits are in [`docs/threat-model.md`](docs/threat-model.md). Receipts are indexed in [`docs/evidence-index.md`](docs/evidence-index.md).
 
 ## Prerequisites
 
@@ -46,7 +46,7 @@ uv run edi uninstall --delete-data
 - EDI has no persistent daemon.
 - The skill runner is Firecracker. The sandbox stays unverified until a host qualification report allows release. A missing `/dev/kvm`, an unpinned binary, or a digest mismatch refuses the job.
 - W1 is the only official-evolution code path. W2 and W3 are manual oracles.
-- A host official PASS was not measured. This is not a model-weight improvement.
+- One host W1 official PASS was measured. This is not a model-weight improvement. The tag was not created.
 
 ## Read order
 
@@ -119,6 +119,6 @@ Every provider send is a `model.call` audit row, including retried 429s and time
 
 - Sandbox engine qualification on the real Linux host (`QUALIFIED` from [spikes/p0-qualification/run-qualify.sh](spikes/p0-qualification/run-qualify.sh)); ADR-0003 stays proposed until then.
 - Evaluation Readiness vault assembly after that report ([spikes/p0-qualification/finalize_vault.py](spikes/p0-qualification/finalize_vault.py)); the private W1 v2 corpus is at `~/.local/share/edi-evaluator/corpus`.
-- Official candidate evaluation (Phase 3) remains blocked while readiness is `NOT_READY`.
+- The in-repository fixture inventory stays disclosed. Official W1 material stays in the evaluator vault.
 
 Numerical promotion thresholds, benchmark composition, the multiple-run policy, and VRCG accounting are baselined in `docs/eval-plan.md`. They are not open product decisions. A material change requires a new protocol version. Eval-plan §12.2 (`v2` inventory revision for the first official W1 contract) is the recorded path for the disclosed in-repo fixtures.

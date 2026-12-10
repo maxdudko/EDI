@@ -14,8 +14,6 @@ PAGES = (
 LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 NEEDLES = (
     "absolute security",
-    "official host pass",
-    "host official pass",
     "model-weight improvement",
     "agi",
 )
@@ -47,6 +45,7 @@ def test_quickstart_names_the_offline_commands() -> None:
         assert command in text
     assert "sandbox: unverified" in text
     assert "container_security: not assumed" in text
+    assert "tag was not created" in text
 
 
 def test_docs_do_not_claim_unshown_results() -> None:

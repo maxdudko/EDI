@@ -97,9 +97,11 @@ def generate_candidate(
     budget = load_usage(state, run.id)
     if ledger is not None:
         budget.absorb(ledger)
+    # An even split across the 20-call cap is too small for one package.
+    # reserve() still refuses a call that would pass the frozen aggregate.
     ceiling = TokenCeiling(
-        EVOLUTION_CAPS.input_tokens // EVOLUTION_CAPS.calls,
-        EVOLUTION_CAPS.output_tokens // EVOLUTION_CAPS.calls,
+        min(20_000, EVOLUTION_CAPS.input_tokens),
+        min(12_000, EVOLUTION_CAPS.output_tokens),
     )
     root = _worktree(state.state_dir, run.id)
     repository = EvolutionRepository()
