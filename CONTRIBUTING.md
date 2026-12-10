@@ -1,6 +1,6 @@
 # Developing EDI
 
-Plan Phase 0 is not complete. These commands cover package setup and the P0-02 engineering checks. Sandbox qualification, provider selection, and evaluation readiness are later work.
+These commands cover package setup and the P0-02 engineering checks. Plan Phase 0 code, contracts, and spikes are in this repository. Host sandbox qualification and the official holdout are not closed.
 
 The package supports Python 3.12 or newer. This repository pins the development interpreter to 3.14 in `.python-version`. `uv.lock` is the dependency lock. The runtime dependency is Pydantic, used for the domain contracts. Ruff, mypy, pytest, and detect-secrets are in the `dev` group.
 

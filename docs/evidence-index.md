@@ -2,7 +2,7 @@
 
 Review claims from these receipts. Do not open private gold answers or `provider.secret`. Numerical gates stay in [eval-plan.md](eval-plan.md). This index does not change them.
 
-An offline judge `PASS` is not promotion approval. Approval is not reuse. One host W1 official PASS is [host_w1_cycle.json](../tests/fixtures/evaluation/host_w1_cycle.json). The Firecracker summary is [firecracker_qualification.txt](../tests/fixtures/evaluation/firecracker_qualification.txt). The container receipt remains a historical confinement `FAIL`.
+An offline judge `PASS` is not promotion approval. Approval is not reuse. A host official PASS was not measured. [host_w1_cycle.json](../tests/fixtures/evaluation/host_w1_cycle.json) records `host_holdout` `not_run`. [firecracker_qualification.txt](../tests/fixtures/evaluation/firecracker_qualification.txt) is the same summary as the container receipt and is not a Firecracker pass. The container receipt remains a historical confinement `FAIL`.
 
 ## Score, approval, and reuse
 

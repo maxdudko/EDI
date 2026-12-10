@@ -4,7 +4,7 @@ This note describes the v0.1 operator boundary. It does not add a policy. Normat
 
 ## Sandbox limits
 
-The skill runner is Firecracker. [ADR-0003](adr/0003-sandbox-and-network-isolation.md) keeps that profile proposed until a live host qualification passes. The historical host report in [release-security.json](../spikes/p0-qualification/traces/release-security.json) records confinement `FAIL` and `release_allowed` false. That file is the container-era receipt and is not a Firecracker pass. `edi doctor` prints `sandbox: unverified` and `container_security: not assumed`. It does not read the evaluator vault and it does not treat Firecracker as qualified.
+The skill runner is Firecracker. [ADR-0003](adr/0003-sandbox-and-network-isolation.md) keeps that profile proposed until a live host qualification passes. The historical host report in [release-security.json](../spikes/p0-qualification/traces/release-security.json) records confinement `FAIL` and `release_allowed` false. That file is the container-era receipt and is not a Firecracker pass. `edi doctor` prints `sandbox: unverified` and `container_security: not assumed` unless `--qualification` names a report. That flag recomputes the release gate and does not treat a stored true flag as qualification. Doctor does not read the evaluator vault.
 
 ## What can leave the machine
 
@@ -20,4 +20,4 @@ Rollback restores the skill pointer only. It does not undo a file already commit
 
 ## Protected benchmarks
 
-`tests/evaluation_protocol` is a disclosed design inventory. It was visible during development and is not an official holdout. Official holdout material stays outside this repository. Candidate generation reads development inputs and does not include expected answers. Do not treat an offline judge `PASS` as a host official PASS. One host W1 official PASS was measured on the qualified guest and is recorded in [host_w1_cycle.json](../tests/fixtures/evaluation/host_w1_cycle.json).
+`tests/evaluation_protocol` is a disclosed design inventory. It was visible during development and is not an official holdout. Official holdout material stays outside this repository. Candidate generation reads development inputs and does not include expected answers. Do not treat an offline judge `PASS` as a host official PASS. A host official PASS was not measured. [host_w1_cycle.json](../tests/fixtures/evaluation/host_w1_cycle.json) records `host_holdout` `not_run`.

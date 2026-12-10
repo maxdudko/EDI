@@ -141,7 +141,10 @@ def test_missing_predecessor_does_not_hide_the_status() -> None:
 
 
 def test_memory_modules_do_not_import_the_workspace() -> None:
-    paths = [ROOT / "src" / "edi" / "application" / "memory.py"]
+    paths = [
+        ROOT / "src" / "edi" / "application" / "memory.py",
+        ROOT / "src" / "edi" / "cli" / "memory.py",
+    ]
     paths.extend(sorted((ROOT / "src" / "edi" / "memory").glob("*.py")))
     cli = (ROOT / "src" / "edi" / "cli" / "main.py").read_text(encoding="utf-8")
     assert "application.memory" not in cli

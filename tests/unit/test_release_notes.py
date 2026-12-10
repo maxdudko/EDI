@@ -16,7 +16,7 @@ NEEDLES = ("neural self-improvement",)
 def test_blocked_rows_keep_the_tag_closed() -> None:
     signoff = _read(SIGNOFF)
     assert signoff["tag_allowed"] is False
-    assert signoff["readiness"] == "READY"
+    assert signoff["readiness"] == "NOT_READY"
     assert signoff["release_allowed"] is False
     rows = _rows(signoff, "rows")
     blocked = [row for row in rows if row["status"] == "blocked"]

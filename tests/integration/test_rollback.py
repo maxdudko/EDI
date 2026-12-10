@@ -11,6 +11,7 @@ from edi.application.promotion import capability_digest, grant_approval, promote
 from edi.application.registry import seal_package
 from edi.application.rollback import (
     USER_FILE_WARNING,
+    cycle_receipt,
     qualify_rollback,
     rollback,
     rollback_targets,
@@ -123,6 +124,12 @@ def test_rollback_reactivates_the_prior_digest_without_rewriting_history(
     assert logged is not None
     assert first in str(logged[0])
     assert "operator" in str(logged[0])
+    cycle = cycle_receipt(state, ROOT)
+    assert cycle["rollback"] == "shown"
+    assert cycle["restored_digest"] == first
+    assert cycle["verdict"] == "not_run"
+    assert cycle["host_holdout"] == "not_run"
+    assert cycle["release_allowed"] is False
     state.close()
 
 

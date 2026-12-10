@@ -1,21 +1,21 @@
-qualified: yes
+qualified: no
 binding: set
-image: sha256:2637a8930c21604cf6c13548c29c18957b2474ab0291368cae67b1c7990378da
+image: sha256:bb05a10f65460fc563e269ecdcd92784796696c7091ef10a74fbe85636a69abb
 candidate_isolation: PASS completed
-cleanup: PASS jails_removed
-confinement: PASS guest_kernel
+cleanup: PASS containers_removed
+confinement: FAIL kernel_controls
 diagnostics: PASS only_host_categories_and_metadata_exported
 disk: PASS completed
 generator_isolation: PASS os_access_denied
-identity: PASS guest_uid
-jailer: PASS verified
+identity: PASS uid_mapping
 memory: PASS completed
 mounts: PASS mount_inventory
 network: PASS controlled_tcp_dns
 pids: PASS completed
 readonly: PASS completed
-resources: PASS guest_caps
+resources: PASS cgroup_and_tmpfs
 result: PASS completed
+rootless: PASS verified
 single_input: PASS completed
 stdout: PASS output_limit
 watchdog: PASS timeout

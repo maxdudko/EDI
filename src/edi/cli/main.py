@@ -7,6 +7,7 @@ or tools, and they do not call a provider.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -14,6 +15,8 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+
+from pydantic import ValidationError
 
 from edi.application.config import (
     ConfigError,
@@ -53,12 +56,14 @@ from edi.application.workspace import (
 )
 from edi.audit.trace import EventView, TaskTrace
 from edi.cli.evolution import evolution_command, register_evolution
+from edi.cli.memory import memory_command, register_memory
 from edi.cli.skills import register_skill, skill_command
 from edi.domain.canonical import canonical_bytes
 from edi.domain.errors import DomainError
 from edi.environment.linux_workspace.adapter import WorkspaceDenied
 from edi.model_gateway.budget import PriceSnapshot
 from edi.persistence.sqlite.store import PersistenceError, sqlite_library_version
+from edi.security.release import gate_report
 
 _REVOKE = "revoke stops later use of this grant and does not delete recorded history"
 _CANCEL = "cancel stops later use and does not delete recorded history"
@@ -75,9 +80,16 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command")
     _locations(commands.add_parser("init", help="Create the local instance."))
     _locations(commands.add_parser("config", help="Show nonsecret configuration."))
-    _locations(
-        commands.add_parser("doctor", help="Report local setup without a provider.")
+    doctor = commands.add_parser(
+        "doctor", help="Report local setup without a provider."
     )
+    doctor.add_argument(
+        "--qualification",
+        type=Path,
+        default=None,
+        help="Release report to recompute. A missing file stays unverified.",
+    )
+    _locations(doctor)
     identity = commands.add_parser(
         "identity",
         help="Show the local instance id and whether a provider secret is stored.",
@@ -155,6 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
     _locations(uninstall)
     register_skill(commands)
     register_evolution(commands)
+    register_memory(commands)
     return parser
 
 
@@ -192,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
         return skill_command(args)
     if args.command == "evolution":
         return evolution_command(args)
+    if args.command == "memory":
+        return memory_command(args)
     parser.print_help()
     return 0
 
@@ -255,7 +270,7 @@ def _doctor(args: argparse.Namespace) -> int:
         "model": model,
         "provider": provider,
         "python": _python_version(),
-        "sandbox": "unverified",
+        "sandbox": _sandbox(args.qualification),
         "secret": secret,
         "setup": "run edi init",
         "sqlite": sqlite_library_version(),
@@ -678,6 +693,25 @@ def _usage_line(payload: dict[str, object]) -> str:
     if "estimated_usd" not in payload:
         return f"usage: {payload['usage']}"
     return f"usage: {payload['usage']} estimated: {payload['estimated_usd']}"
+
+
+def _sandbox(path: Path | None) -> str:
+    """Recompute the release gate. A stored true flag is not authority."""
+    if path is None:
+        return "unverified"
+    try:
+        allowed = gate_report(path)
+    except (
+        OSError,
+        UnicodeError,
+        json.JSONDecodeError,
+        ValidationError,
+        DomainError,
+    ):
+        return "unverified"
+    if allowed:
+        return "verified"
+    return "unverified"
 
 
 def _doctor_text(view: dict[str, object]) -> str:

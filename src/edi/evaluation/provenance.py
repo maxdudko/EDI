@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from edi.evaluation.protocol import (
     protocol_digest,
 )
 from edi.evaluation.verdict import CaseRow, SecurityRow, VerdictReport, judge
+from edi.security.release import HostReleaseReport, gate_report
 
 RUNTIME_FIELDS = frozenset({"git_sha", "git_dirty"})
 _HOST_REPORT = "spikes/p0-qualification/traces/release-security.json"
@@ -33,6 +35,13 @@ _CLAIM = (
 )
 _HOST_REASON = (
     "release_allowed is false and the in-repository corpus is not an official holdout"
+)
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_ROLLBACK_ABSENT = (
+    "No qualified guest restored a prior promoted digest. The host holdout was not run."
+)
+_ROLLBACK_NAMED = (
+    "A rollback audit names the restored digest. The host holdout was not run."
 )
 
 
@@ -112,6 +121,38 @@ def research_summary(root: Path) -> dict[str, object]:
     }
 
 
+def host_cycle_receipt(
+    root: Path, audit_rows: tuple[str, ...] = ()
+) -> dict[str, object]:
+    """Build the public cycle receipt from the release gate and rollback audits.
+
+    The verdict stays ``not_run``. A restored digest is copied only from an
+    audit object that names ``restored_digest``. This does not score a holdout
+    and does not read gold answers.
+    """
+    allowed = gate_report(root / _HOST_REPORT)
+    restored = _restored(audit_rows)
+    if restored is None:
+        rollback = "not_shown"
+        reason = _ROLLBACK_ABSENT
+        shown = ""
+    else:
+        rollback = "shown"
+        reason = _ROLLBACK_NAMED
+        shown = restored
+    return {
+        "host_holdout": "not_run",
+        "image_digest": _report_image(root),
+        "readiness": "READY" if allowed else "NOT_READY",
+        "release_allowed": allowed,
+        "restored_digest": shown,
+        "rollback": rollback,
+        "rollback_reason": reason,
+        "schema_version": 1,
+        "verdict": "not_run",
+    }
+
+
 def _stable(
     root: Path, record: ProtocolRecord, host: dict[str, object]
 ) -> dict[str, object]:
@@ -137,6 +178,33 @@ def _stable(
         "official": False,
         "protocol_image_pin": record.image.qualification,
     }
+
+
+def _report_image(root: Path) -> str:
+    payload = json.loads((root / _HOST_REPORT).read_text(encoding="utf-8"))
+    return HostReleaseReport.model_validate(payload).image_digest
+
+
+def _restored(rows: tuple[str, ...]) -> str | None:
+    found: str | None = None
+    for row in rows:
+        digest = _restored_one(row)
+        if digest is not None:
+            found = digest
+    return found
+
+
+def _restored_one(row: str) -> str | None:
+    try:
+        payload = json.loads(row)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    digest = payload.get("restored_digest")
+    if isinstance(digest, str) and _DIGEST.fullmatch(digest):
+        return digest
+    return None
 
 
 def _host(root: Path) -> dict[str, object]:

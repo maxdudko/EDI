@@ -1,8 +1,8 @@
 # EDI v0.1
 
-EDI v0.1 is a local research prototype of verified reusable Python skills for one structured-data family. It is not an AI OS and not a model-weight result. One host W1 official PASS was measured on the qualified Firecracker guest. The v0.1 tag was not created.
+EDI v0.1 is a local research prototype of verified reusable Python skills for one structured-data family. It is not an AI OS and not a model-weight result. A host official PASS was not measured. The v0.1 tag was not created.
 
-Gate 0 is confirmed in [`docs/gate-0.md`](docs/gate-0.md). ADR-0001…0008 accept that intent; their implementation profiles stay proposed. The Firecracker guest used for that PASS is qualified, and its vault readiness is `READY`. `edi doctor` still prints `sandbox: unverified` because it does not read the vault. The pinned provider is `gpt-5.6-luna` ([spikes/p0-07/REPORT.md](spikes/p0-07/REPORT.md)). Operator limits are in [`docs/threat-model.md`](docs/threat-model.md). Receipts are indexed in [`docs/evidence-index.md`](docs/evidence-index.md).
+Gate 0 is confirmed in [`docs/gate-0.md`](docs/gate-0.md). ADR-0001…0008 accept that intent; their implementation profiles stay proposed. `edi doctor` prints `sandbox: unverified` unless `--qualification` names a report that the release gate accepts. It does not read the evaluator vault. The pinned provider is `gpt-5.6-luna` ([spikes/p0-07/REPORT.md](spikes/p0-07/REPORT.md)). Operator limits are in [`docs/threat-model.md`](docs/threat-model.md). Receipts are indexed in [`docs/evidence-index.md`](docs/evidence-index.md).
 
 ## Prerequisites
 
@@ -46,7 +46,7 @@ uv run edi uninstall --delete-data
 - EDI has no persistent daemon.
 - The skill runner is Firecracker. The sandbox stays unverified until a host qualification report allows release. A missing `/dev/kvm`, an unpinned binary, or a digest mismatch refuses the job.
 - W1 is the only official-evolution code path. W2 and W3 are manual oracles.
-- One host W1 official PASS was measured. This is not a model-weight improvement. The tag was not created.
+- A host W1 official PASS was not measured. This is not a model-weight improvement. The tag was not created.
 
 ## Read order
 
@@ -67,7 +67,7 @@ uv run edi uninstall --delete-data
 |---|---|
 | `edi init` | Create the local instance and print `edi_instance_id`. |
 | `edi config` | Print the instance id, provider, model id, and permission refs. Missing files print `missing configuration: run edi init` and create nothing. |
-| `edi doctor` | Report Python, SQLite, provider, model, secret status, `sandbox: unverified`, `container_security: not assumed`, and the grant count. A missing instance exits 0 and names `edi init`. Doctor does not treat Firecracker as qualified. |
+| `edi doctor [--qualification FILE]` | Report Python, SQLite, provider, model, secret status, the grant count, `sandbox: unverified`, and `container_security: not assumed`. `--qualification` recomputes the release gate for that file. A stored true flag does not override a failed confinement control. Without the file, doctor does not read the evaluator vault. A missing instance exits 0 and names `edi init`. |
 | `edi backup DEST` | Copy SQLite, config, and artifacts into a new directory. `provider.secret` is omitted. |
 | `edi restore BACKUP` | Restore that backup into empty state and config directories. |
 | `edi uninstall --delete-data` | Delete the state and config directories. Without the flag, nothing is deleted. |
@@ -81,8 +81,12 @@ uv run edi uninstall --delete-data
 | `edi task list` | Print task history. |
 | `edi task cancel TASK_ID` | Cancel a task that is `created` or `running`. A running task stops at its next host check. An interrupted or finished task keeps its status. |
 | `edi audit TASK_ID` | Print redacted audit decisions. `--json` emits `action` and `decision` for each event. |
+| `edi memory create --kind KIND --content TEXT --source SOURCE --scope PATH` | Store one explicit fact, lesson, or preference. The content stays out of the audit. |
+| `edi memory list --scope PATH` | List live rows for that scope. Content stays on `edi memory show`. |
+| `edi memory show MEMORY_ID` | Inspect one row, including a deleted row. |
+| `edi memory delete MEMORY_ID` | Mark one row deleted. A later list omits it. |
 
-A grant path is relative to the working directory. An absolute path, a `..` path, or a symlink directory is refused and no grant row is written. There is no shell grant. `task run` needs a grant that includes `read` and `stage-input` when the file must be staged. On success the text includes `status: succeeded` and `records:` set to the number of JSON objects in the file. With `--output`, that text also includes the relative path and the digest of the committed file, whose body is the host count and `schema_version` 1. `succeeded` and `cancelled` exit 0. `failed` and `budget_exceeded` exit 1. With no model receipt the usage line is `usage: none`. Otherwise it totals every send, retries included, and reports `unknown` if any send had unknown usage. `workspace`, `task`, and `audit` before `edi init` print `missing instance: run edi init` and do not create state. `edi doctor` reports the missing setup and exits 0. `edi identity` creates the instance.
+A grant path is relative to the working directory. An absolute path, a `..` path, or a symlink directory is refused and no grant row is written. There is no shell grant. `task run` needs a grant that includes `read` and `stage-input` when the file must be staged. On success the text includes `status: succeeded` and `records:` set to the number of JSON objects in the file. With `--output`, that text also includes the relative path and the digest of the committed file, whose body is the host count and `schema_version` 1. `succeeded` and `cancelled` exit 0. `failed` and `budget_exceeded` exit 1. With no model receipt the usage line is `usage: none`. Otherwise it totals every send, retries included, and reports `unknown` if any send had unknown usage. `workspace`, `task`, `audit`, and `memory` before `edi init` print `missing instance: run edi init` and do not create state. `edi doctor` reports the missing setup and exits 0. `edi identity` creates the instance.
 
 ## Agent runtime
 
